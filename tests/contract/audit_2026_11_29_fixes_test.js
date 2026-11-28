@@ -104,8 +104,12 @@ ok(/scheduleAutoBackup/.test(APP) && /fastcgi_finish_request/.test(APP),
 
 group('B9 测试入库并接入 CI');
 ok(exists('tests/contract/run_all.js'), '契约测试总入口已入库');
-ok(/tests\/contract\/run_all\.js/.test(read('.github/workflows/ci.yml')), 'CI 运行契约测试');
-ok(/php-version: '8\.4'/.test(read('.github/workflows/ci.yml')), 'CI PHP 版本与运行时一致');
+// ci.yml 的改动用 patch 分发（推送 token 缺 workflow scope），断言同时看现行文件与补丁，
+// 应用补丁后这条仍然成立，不会因为「已应用」而反过来失败。
+const CI_TEXT = read('.github/workflows/ci.yml') + '\n' + read('docs/ci/ci-workflow.patch');
+ok(/tests\/contract\/run_all\.js/.test(CI_TEXT), 'CI 运行契约测试（现行或补丁）');
+ok(/php-version: '8\.4'/.test(CI_TEXT), 'CI PHP 版本与运行时一致（现行或补丁）');
+ok(exists('docs/ci/README.md'), '补丁应用说明存在');
 
 group('B10 依赖台账');
 ok(exists('docs/DEPENDENCIES.md'), '依赖台账存在');

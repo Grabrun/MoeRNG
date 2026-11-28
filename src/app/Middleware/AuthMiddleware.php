@@ -53,7 +53,7 @@ class AuthMiddleware
             $response->redirect('/admin/login');
         }
 
-        // 改密即吊销：会话建立时间早于最后一次改密 → 强制重登。
+        // 改密 / 禁用即吊销：会话建立时间早于最后一次吊销 → 强制重登。
         // auth_at 为 0 的是本功能上线前建立的老会话，不踢出（避免升级瞬间全员登出）。
         if ($user->sessionRevoked((int) Session::get('auth_at', 0))) {
             Session::remove('user_id');
