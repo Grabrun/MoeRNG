@@ -1,39 +1,10 @@
 // 前台页面子集（home/gallery/docs/tester/about），相关改动需与 app.js 同步。
 
-window.showToast = function(message, type = 'info', duration = 5000) {
-    const container = document.querySelector('.toast-container') || createToastContainer();
-    const toast = document.createElement('div');
-    toast.className = 'toast ' + type;
-    toast.textContent = message;
-    toast.style.cursor = 'pointer';
-    container.appendChild(toast);
-    const timer = setTimeout(() => { toast.remove(); }, duration);
-    toast.addEventListener('click', () => { clearTimeout(timer); toast.remove(); });
-};
 
-function createToastContainer() {
-    const container = document.createElement('div');
-    container.className = 'toast-container';
-    document.body.appendChild(container);
-    return container;
-}
 
-window.copyText = async function(text) {
-    if (navigator.clipboard && window.isSecureContext) {
-        try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* fall through */ }
-    }
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    let ok = false;
-    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
-    ta.remove();
-    return ok;
-};
+
+
+
 
 function initApiTester() {
     const tester = document.getElementById('api-tester');
@@ -189,25 +160,7 @@ function initApiTester() {
 }
 
 // 事件委托绑 document：图库「换一批」会整段替换卡片，逐元素绑定的处理器会随旧节点一起丢掉。
-function initCopyButtons() {
-    document.addEventListener('click', async function (e) {
-        const btn = e.target && e.target.closest ? e.target.closest('.copy-btn') : null;
-        if (!btn) return;
-        let text = '';
-        if (btn.dataset.copyText !== undefined) {
-            text = btn.dataset.copyText;
-        } else if (btn.dataset.copy) {
-            const target = document.getElementById(btn.dataset.copy);
-            if (target) text = target.textContent;
-        }
-        if (!text) return;
-        const ok = await copyText(text.trim());
-        const orig = btn.innerHTML;
-        btn.innerHTML = UX_ICON.check + (ok ? ' 已复制' : ' 复制失败');
-        btn.classList.toggle('copied', ok);
-        setTimeout(() => { btn.innerHTML = orig; btn.classList.remove('copied'); }, 2000);
-    });
-}
+
 
 function initDocsNav() {
     const nav = document.querySelector('.docs-sidebar nav');
@@ -285,33 +238,9 @@ async function parseJsonResponse(resp, label) {
     }
 }
 
-const UX_ICON = {
-    close: '<svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>',
-    prev: '<svg class="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7"/></svg>',
-    next: '<svg class="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7"/></svg>',
-    copy: '<svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>',
-    check: '<svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4.5 12.5l5 5 10-11"/></svg>',
-    imageOff: '<svg class="ic" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M4 5.5L20 18.5"/><path d="M20 5.5L4 18.5"/></svg>',
-    menu: '<svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg>'
-};
 
-function initReveal() {
-    const els = document.querySelectorAll('.reveal');
-    if (!els.length) return;
-    if (!('IntersectionObserver' in window)) {
-        els.forEach(el => el.classList.add('in'));
-        return;
-    }
-    const io = new IntersectionObserver(function(entries) {
-        entries.forEach(en => {
-            if (en.isIntersecting) {
-                en.target.classList.add('in');
-                io.unobserve(en.target);
-            }
-        });
-    }, { threshold: 0.08, rootMargin: '0px 0px -40px 0px' });
-    els.forEach(el => io.observe(el));
-}
+
+
 
 function initRandomDemo() {
     const demo = document.querySelector('.random-demo');
@@ -435,48 +364,9 @@ function initRandomDemo() {
 
 }
 
-function initStatCount() {
-    const els = document.querySelectorAll('.stat-value[data-count]');
-    if (!els.length) return;
-    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (reduced || !('IntersectionObserver' in window)) {
-        els.forEach(el => { el.textContent = Number(el.dataset.count).toLocaleString(); });
-        return;
-    }
-    const io = new IntersectionObserver(function(entries) {
-        entries.forEach(en => {
-            if (!en.isIntersecting) return;
-            const el = en.target;
-            const target = Number(el.dataset.count) || 0;
-            const dur = 700;
-            const t0 = performance.now();
-            (function tick(t) {
-                const p = Math.min(1, (t - t0) / dur);
-                const eased = 1 - Math.pow(1 - p, 3);
-                el.textContent = Math.round(target * eased).toLocaleString();
-                if (p < 1) requestAnimationFrame(tick);
-                else el.textContent = target.toLocaleString();
-            })(t0);
-            io.unobserve(el);
-        });
-    }, { threshold: 0.4 });
-    els.forEach(el => io.observe(el));
-}
 
-function applyDynamicStyles() {
-    document.querySelectorAll('[data-h]').forEach(function (el) {
-        var h = parseInt(el.getAttribute('data-h'), 10);
-        if (!isNaN(h)) el.style.height = h + 'px';
-    });
-    document.querySelectorAll('[data-w]').forEach(function (el) {
-        var w = parseFloat(el.getAttribute('data-w'));
-        if (!isNaN(w)) el.style.width = w + '%';
-    });
-    document.querySelectorAll('[data-bg]').forEach(function (el) {
-        var bg = el.getAttribute('data-bg');
-        if (bg) el.style.background = bg;
-    });
-}
+
+
 
 document.addEventListener('DOMContentLoaded', function() {
     initThemeToggle();   // defined in helpers.js (loaded first)

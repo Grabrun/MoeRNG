@@ -11,6 +11,8 @@ CREATE TABLE IF NOT EXISTS `users` (
     `username` VARCHAR(64) NOT NULL,
     `email` VARCHAR(255) NOT NULL UNIQUE,
     `password` VARCHAR(255) NOT NULL,
+    -- 会话吊销时间：改密/禁用时打点，session.auth_at 早于本列即判定旧会话失效
+    `session_revoked_at` DATETIME NULL DEFAULT NULL,
     `role` ENUM('admin', 'editor') NOT NULL DEFAULT 'admin',
     `status` ENUM('active', 'disabled') NOT NULL DEFAULT 'active',
     `last_login` DATETIME NULL DEFAULT NULL,
@@ -98,6 +100,9 @@ CREATE TABLE IF NOT EXISTS `images` (
     INDEX `idx_process_status` (`process_status`),
     -- 队列派生计数（no_thumb / meta_retryable）走覆盖索引，避免回表解析 JSON
     INDEX `idx_status_thumb_meta` (`process_status`, `thumb_meta`),
+    -- 随机取图的主键区间采样：全局 (process_status,id)、分类 (process_status,category_id,id)
+    INDEX `idx_pick` (`process_status`, `id`),
+    INDEX `idx_pick_cat` (`process_status`, `category_id`, `id`),
     -- 按 path 反查入库状态用；utf8mb4 下全长索引超 3072 字节，取前缀 191
     INDEX `idx_path` (`path`(191)),
     FOREIGN KEY (`category_id`) REFERENCES `categories`(`id`) ON DELETE SET NULL

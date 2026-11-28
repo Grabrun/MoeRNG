@@ -30,6 +30,11 @@ class Router
         $this->addRoute('POST', $path, $handler, $middleware);
     }
 
+    public function options(string $path, callable|array $handler, array $middleware = []): void
+    {
+        $this->addRoute('OPTIONS', $path, $handler, $middleware);
+    }
+
     private function addRoute(string $method, string $path, callable|array $handler, array $middleware): void
     {
         $path = $this->prefix . '/' . ltrim($path, '/');

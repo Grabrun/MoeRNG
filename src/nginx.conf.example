@@ -45,8 +45,14 @@ server {
     # -------------------------------------------------------------------------
     # Denied paths. These MUST appear before the "\.php$" block, because regex
     # locations are evaluated in the order they are declared.
+    #
+    # cli/ 必须拒绝：cli/*.php 是命令行脚本，其中 process-queue.php 没有
+    # PHP_SAPI 守卫，Web 可达时匿名 GET 就会真的跑一批队列（GD 解码 + 云上传）。
+    # sdk/ 必须拒绝：虽然都是 .php（直连只会输出空），但 sdk/**/composer.json
+    # 会被静态直出，泄露精确依赖版本。
+    # 清单必须与 src/.htaccess:19 保持一致。
     # -------------------------------------------------------------------------
-    location ~ ^/(config|app|views|releases|backups|var|storage)/ {
+    location ~ ^/(config|app|views|releases|backups|var|storage|cli|sdk|tools)/ {
         deny all;
         return 404;
     }
@@ -147,7 +153,7 @@ server {
 # PSEUDO-STATIC ONLY (宝塔 伪静态 输入框，粘贴以下内容即可)
 # =============================================================================
 #
-# location ~ ^/(config|app|views|releases|backups|var|storage)/ { deny all; return 404; }
+# location ~ ^/(config|app|views|releases|backups|var|storage|cli|sdk|tools)/ { deny all; return 404; }
 # location ~* \.(sql|zip|md|log|ini|lock|yml|yaml)$ { deny all; return 404; }
 # location ^~ /public/uploads/ { location ~ \.php$ { deny all; } }
 # location /api     { try_files $uri /api.php$is_args$args; }

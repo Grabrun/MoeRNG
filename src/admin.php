@@ -33,8 +33,10 @@ $router->group('/admin', function ($router) {
     $router->get('/images/ids', [$images, 'ids']);
     $router->post('/images/upload', [$images, 'upload']);
     $router->post('/images/precheck', [$images, 'precheck']);
-    $router->post('/images/backfill-hashes', [$images, 'backfillHashes']);
-    $router->post('/images/backfill-thumbs', [$images, 'backfillThumbs']);
+    $router->post('/images/backfill-hashes', [$images, 'backfillHashes'], [\App\Middleware\RequireAdminMiddleware::class]);
+    // 批量维护会重扫全库/回源下载，editor 不应触发；process-queue 仍开放给登录用户
+    // （它是上传后的正常流水线，单批有 QUEUE_TIME_BUDGET 上限）。
+    $router->post('/images/backfill-thumbs', [$images, 'backfillThumbs'], [\App\Middleware\RequireAdminMiddleware::class]);
     $router->get('/images/queue', [$images, 'queue']);
     $router->post('/images/process-queue', [$images, 'processQueue']);
     $router->post('/images/requeue-failed', [$images, 'requeueFailed']);

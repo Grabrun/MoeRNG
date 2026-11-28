@@ -318,8 +318,12 @@ class InstallController extends Controller
 
     private function getBaseUrl(): string
     {
-        $scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-        $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
+        $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+            || strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+        $scheme = $https ? 'https' : 'http';
+        // 安装期 Host 完全由请求方控制，必须与 Application::baseUrl() 用同一套消毒，
+        // 否则首个访问者可以把 base_url 写成自己的域名并固化进 config/app.php。
+        $host = \App\Core\Application::sanitizeHost((string) ($_SERVER['HTTP_HOST'] ?? 'localhost'));
         $scriptDir = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/'), '/\\');
         return "{$scheme}://{$host}{$scriptDir}";
     }

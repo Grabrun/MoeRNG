@@ -1,0 +1,63 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index f43551f..6cb1857 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -22,7 +22,9 @@ jobs:
+       - name: Setup PHP
+         uses: shivammathur/setup-php@v2
+         with:
+-          php-version: '8.2'
++          # 必须与运行时一致：安装器硬门槛是 PHP >= 8.4，
++          # 用 8.2 做 php -l 既可能漏掉 8.4 才有的语法，也可能误报。
++          php-version: '8.4'
+           extensions: mbstring
+           coverage: none
+ 
+@@ -61,9 +63,19 @@ jobs:
+       - name: Undefined-variable check (src/app + entry points)
+         run: node scripts/harness/php_undef_check.js
+ 
++      # 模型 fillable ↔ DB 列一致性：漏写 fillable 会让 hydrate 静默丢字段，
++      # 任何「源码里有这段」的断言都抓不到，必须单独门禁。
++      - name: Model fillable audit
++        run: node scripts/harness/model_fillable_audit.js
++
+       - name: Cross-file reference audit (routes/views/icons/JS/DOM/CSS)
+         run: node scripts/harness/xref_audit.js
+ 
++      # 契约测试原先只在开发机 .dsh/ 里（被 gitignore），CI 完全看不到。
++      # 现在入库到 tests/contract/，任何一个断言失败都会让 CI 变红。
++      - name: Contract tests (tests/contract)
++        run: node tests/contract/run_all.js
++
+   dependency-audit:
+     name: Dependency audit
+     runs-on: ubuntu-latest
+@@ -71,19 +83,18 @@ jobs:
+       - name: Checkout
+         uses: actions/checkout@v4
+       # composer audit 说明：
+-      #   src/sdk/cos/vendor 等是第三方 SDK 的整树打包产物，且 src/sdk/ 被
+-      #   .gitignore 排除在版本库之外，仓库中没有 composer.json / composer.lock，
+-      #   runner 也未预装 composer。因此本步骤暂不启用任何会失败的裸命令。
+-      #   待后续把 SDK 纳入 composer 管理（出现 composer.lock）后，取消下面注释启用：
++      #   src/sdk/cos/vendor 等是第三方 SDK 的整树打包产物，且仓库中没有
++      #   composer.json / composer.lock，runner 也未预装 composer。
++      #   因此这里改用「版本台账漂移门禁」：deps_check.js 校验 src/sdk/ 里的
++      #   真实版本与 docs/DEPENDENCIES.md 声明一致。升级 SDK 忘改台账会直接失败。
++      #   待后续把 SDK 纳入 composer 管理（出现 composer.lock）后，再启用 composer audit：
+       #
+       #   - uses: shivammathur/setup-php@v2
+       #     with:
+-      #       php-version: '8.2'
++      #       php-version: '8.4'
+       #       tools: composer
+       #       coverage: none
+       #   - name: composer audit
+       #     run: composer audit --no-progress
+-      - name: composer audit status
+-        run: |
+-          echo "composer audit 暂未启用：仓库内无 composer.lock（src/sdk/ 为 gitignored 第三方打包产物）。"
+-          echo "启用方法见本文件 dependency-audit job 内注释。"
++      - name: SDK version ledger drift check
++        run: node scripts/harness/deps_check.js

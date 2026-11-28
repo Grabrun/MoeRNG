@@ -36,7 +36,18 @@ class Config
         $files = glob(self::$configPath . '/*.php') ?: [];
         foreach ($files as $file) {
             $key = basename($file, '.php');
-            $data = require $file;
+            try {
+                $data = require $file;
+            } catch (\Throwable $e) {
+                // 配置文件语法错误在 PHP 8 抛 ParseError（可捕获）。不包一层的话
+                // 页面只会白屏，而这恰恰是「手改配置后全站挂掉」最常见的现场。
+                throw new \RuntimeException(
+                    '配置文件 ' . $file . ' 加载失败：' . $e->getMessage()
+                    . '。请修正语法或从备份恢复该文件。',
+                    0,
+                    $e
+                );
+            }
             if (is_array($data)) {
                 self::$items[$key] = $data;
             }

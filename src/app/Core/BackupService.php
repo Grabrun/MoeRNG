@@ -17,6 +17,10 @@ class BackupService
             $path = 'backups';
         }
         $root = dirname(__DIR__, 2);
+
+        // 仅允许落在项目内、且不在任何「可被 Web 静态直出」的子目录下。
+        $forbidden = ['public', 'assets', 'storage/uploads', 'storage/incoming', 'config', 'app', 'views', 'cli', 'sdk'];
+
         if (self::isAbsolute($path)) {
             $real = realpath(rtrim($path, '/\\'));
             if ($real === false) {
@@ -31,15 +35,39 @@ class BackupService
             if ($real === false || !self::pathInside($real, $root)) {
                 throw new \InvalidArgumentException('备份目录必须位于项目目录内（出于安全考虑）。');
             }
+            self::assertNotWebServed($real, $root, $forbidden);
             return rtrim($path, '/\\');
         }
+
         $normalized = trim(str_replace('\\', '/', $path), '/');
         foreach (explode('/', $normalized) as $seg) {
             if ($seg === '..') {
                 throw new \InvalidArgumentException('备份目录不允许包含 .. 路径段。');
             }
         }
-        return $root . '/' . $normalized;
+        $absolute = $root . '/' . $normalized;
+        self::assertNotWebServed($absolute, $root, $forbidden);
+        return $absolute;
+    }
+
+    /**
+     * 备份包内含整库 dump 与媒体文件，绝不能被 Web 直接下载。
+     * nginx 只拒绝固定的 backups/，管理员把路径改成 public/ 就绕过了。
+     *
+     * @param list<string> $forbidden
+     */
+    private static function assertNotWebServed(string $absDir, string $root, array $forbidden): void
+    {
+        $rootNorm = rtrim(str_replace('\\', '/', realpath($root) ?: $root), '/');
+        $probe = rtrim(str_replace('\\', '/', realpath($absDir) ?: $absDir), '/');
+        foreach ($forbidden as $sub) {
+            $prefix = $rootNorm . '/' . $sub;
+            if ($probe === $prefix || str_starts_with($probe, $prefix . '/')) {
+                throw new \InvalidArgumentException(
+                    '备份目录不能位于 ' . $sub . '/ 下（该目录可能被 Web 服务器直接访问，备份包含整库凭据）。'
+                );
+            }
+        }
     }
 
     private static function pathInside(string $path, string $root): bool
@@ -95,7 +123,12 @@ class BackupService
     /** 执行完整备份，返回 [ok, message, basename]。 */
     public static function create(): array
     {
-        $dir = self::dir();
+        try {
+            $dir = self::dir();
+        } catch (\Throwable $e) {
+            // 备份路径非法不应把调用方（后台按钮 / shutdown 钩子）打成 500。
+            return [false, $e->getMessage(), ''];
+        }
         if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
             return [false, "无法创建备份目录：{$dir}", ''];
         }
@@ -195,7 +228,11 @@ class BackupService
     public static function prune(): void
     {
         $keep = max(1, (int) (Setting::get('backup_keep', '7') ?: 7));
-        $groups = self::groups();
+        try {
+            $groups = self::groups();
+        } catch (\Throwable) {
+            return;
+        }
         while (count($groups) > $keep) {
             $oldest = array_pop($groups);
             foreach ($oldest as $file) {
@@ -204,11 +241,16 @@ class BackupService
         }
     }
 
-    /** 备份列表，最新在前：每项 ['name','size','mtime','files'=>[...]]。 */
+    /** 备份列表，最新在前：每项 ['name','size','mtime','files'=>[...]]。路径非法时返回空列表。 */
     public static function list(): array
     {
+        try {
+            $groups = self::groups();
+        } catch (\Throwable) {
+            return [];
+        }
         $out = [];
-        foreach (self::groups() as $stamp => $files) {
+        foreach ($groups as $stamp => $files) {
             $main = '';
             foreach ($files as $f) {
                 if (str_ends_with($f, '.zip')) {
@@ -237,12 +279,29 @@ class BackupService
     public static function delete(string $stamp): bool
     {
         $stamp = preg_replace('/[^0-9\-]/', '', $stamp);
-        $dir = self::dir();
+        // 只接受 Ymd-His；空串或残缺值会被 glob 解释成通配，直接拒绝。
+        if (!preg_match('/^\d{8}-\d{6}$/', $stamp)) {
+            return false;
+        }
+        try {
+            $dir = self::dir();
+        } catch (\Throwable) {
+            return false;
+        }
         $removed = false;
-        foreach (glob($dir . '/moe-rng-' . $stamp . '.*') ?: [] as $f) {
-            if (is_file($f)) {
-                @unlink($f);
-                $removed = true;
+        // 文件名带 8 位随机后缀（见 create()），必须用 -*.ext 匹配；无后缀的旧命名一并兼容。
+        $patterns = [
+            $dir . '/moe-rng-' . $stamp . '-*.zip',
+            $dir . '/moe-rng-' . $stamp . '-*.sql',
+            $dir . '/moe-rng-' . $stamp . '.zip',
+            $dir . '/moe-rng-' . $stamp . '.sql',
+        ];
+        foreach ($patterns as $pattern) {
+            foreach (glob($pattern) ?: [] as $f) {
+                if (is_file($f)) {
+                    @unlink($f);
+                    $removed = true;
+                }
             }
         }
         return $removed;
@@ -256,7 +315,8 @@ class BackupService
         }
         $groups = [];
         foreach (glob($dir . '/moe-rng-*') ?: [] as $f) {
-            if (!is_file($f) || !preg_match('/moe-rng-(\d{8}-\d{6})\.(zip|sql)$/', $f, $m)) {
+            // 随机后缀 (-[0-9a-f]{8}) 必须允许：create() 写入的就是这个格式。
+            if (!is_file($f) || !preg_match('/moe-rng-(\d{8}-\d{6})(?:-[0-9a-f]{8})?\.(zip|sql)$/', $f, $m)) {
                 continue;
             }
             $groups[$m[1]][] = $f;

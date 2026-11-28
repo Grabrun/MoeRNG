@@ -257,6 +257,8 @@ class SettingController extends Controller
         }
         $files = glob(dirname(__DIR__, 3) . '/var/rate-limit/*.json') ?: [];
         $cleared[] = '限流计数 ' . count($files) . ' 项（如需重置计数）';
+        // 首页计数 / SLA 等聚合缓存必须能手动清掉，否则后台改完数据要等 TTL。
+        $cleared[] = '聚合缓存 ' . \App\Core\Cache::clear() . ' 项';
         AuditLog::record('cache_clear', ['opcache' => in_array('OPcache', $cleared, true)]);
         Session::flash('success', '缓存已清理：' . implode('、', $cleared));
         $this->redirect('/admin/settings?tab=maintenance#maintenance');

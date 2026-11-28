@@ -1,6 +1,12 @@
 <?php
 declare(strict_types=1);
 
+// Web 可达性守卫：本脚本会把新 Key 明文写进 var/ 报告，绝不能从 Web 触发。
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
+
 /**
  * API Key 明文落库一次性迁移（改为只存 key_hash + key_prefix）。
  * 用法: php src/cli/migrate-apikey-hash.php [--apply]；默认干跑只读

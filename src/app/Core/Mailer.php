@@ -57,6 +57,11 @@ class Mailer
         $from = trim(Setting::get('mail_from', $user !== '' ? $user : 'no-reply@localhost'));
         $fromName = trim(Setting::get('mail_from_name', 'MoeRNG'));
 
+        // 头部注入：信封地址与显示名都会被直接拼进 SMTP 命令/头部，换行必须拒绝。
+        if (preg_match('/[\r\n]/', $to . $from . $fromName . $subject)) {
+            return '收件人/发件人/主题包含非法换行字符，已拒绝发送';
+        }
+
         // 连已校验的 IP 而非 hostname：hostname 会再解析一次，攻击者可借 DNS 重绑定（TOCTOU）指向内网。
         // peer_name 用原始主机名：连的是 IP，证书校验仍须对域名，否则 ssl:// 一律校验失败。
         $context = stream_context_create([
@@ -72,11 +77,30 @@ class Mailer
         stream_set_timeout($fp, 15);
 
         $log = [];
-        $cmd = function (string $c) use ($fp, &$log): bool {
-            fwrite($fp, $c . "\r\n");
-            $resp = fgets($fp, 512);
-            $log[] = trim($c) . ' -> ' . trim((string) $resp);
-            return str_starts_with((string) $resp, '2') || str_starts_with((string) $resp, '3');
+        // SMTP 多行响应：`NNN-xxx` 是续行、`NNN xxx` 是结束行（EHLO 通常 4-6 行）。
+        // 只读一行会把剩余续行留给下一次 $cmd，协议从此整体错位（AUTH/DATA 读到的是上一轮的残留）。
+        $readResponse = static function () use ($fp): array {
+            $lines = [];
+            while (($line = fgets($fp, 2048)) !== false) {
+                $line = rtrim($line, "\r\n");
+                $lines[] = $line;
+                if (preg_match('/^\d{3}(?:\s|$)/', $line)) {
+                    break;
+                }
+                if (count($lines) >= 50) {   // 防御：服务器始终不发结束行时不无限读
+                    break;
+                }
+            }
+            return $lines;
+        };
+        $cmd = function (string $c) use ($fp, $readResponse, &$log): bool {
+            if (@fwrite($fp, $c . "\r\n") === false) {
+                return false;
+            }
+            $lines = $readResponse();
+            $last = $lines === [] ? '' : $lines[count($lines) - 1];
+            $log[] = trim($c) . ' -> ' . implode(' | ', $lines);
+            return (bool) preg_match('/^[23]\d{2}(?:\s|$)/', $last);
         };
 
         if (!$cmd('EHLO moerng')) {
@@ -133,10 +157,11 @@ class Mailer
             . "Content-Transfer-Encoding: base64\r\n";
         $body = chunk_split(base64_encode($html), 76, "\r\n");
         fwrite($fp, $headers . "\r\n" . $body . "\r\n.\r\n");
-        $resp = fgets($fp, 512);
-        if (!str_starts_with((string) $resp, '2')) {
+        $lines = $readResponse();
+        $last = $lines === [] ? '' : $lines[count($lines) - 1];
+        if (!preg_match('/^2\d{2}(?:\s|$)/', $last)) {
             fclose($fp);
-            return '邮件内容发送失败：' . trim((string) $resp);
+            return '邮件内容发送失败：' . trim($last);
         }
         fwrite($fp, "QUIT\r\n");
         fclose($fp);

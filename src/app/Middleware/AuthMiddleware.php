@@ -26,6 +26,7 @@ class AuthMiddleware
                         Session::set('user_id', $user->id);
                         Session::set('user_role', $user->role);
                         Session::set('user_name', (string) $user->username);
+                        Session::set('auth_at', time());
                         $userId = $user->id;
                     }
                 } catch (\Throwable) {
@@ -50,6 +51,22 @@ class AuthMiddleware
             Session::remove('user_role');
             $response = new Response();
             $response->redirect('/admin/login');
+        }
+
+        // 改密即吊销：会话建立时间早于最后一次改密 → 强制重登。
+        // auth_at 为 0 的是本功能上线前建立的老会话，不踢出（避免升级瞬间全员登出）。
+        if ($user->sessionRevoked((int) Session::get('auth_at', 0))) {
+            Session::remove('user_id');
+            Session::remove('user_role');
+            Session::remove('auth_at');
+            if ($request->wantsJson()) {
+                (new Response())->json([
+                    'error'   => 'Unauthorized',
+                    'message' => '密码已变更，请重新登录。',
+                ], 401);
+            }
+            Session::flash('error', '密码已变更，请重新登录。');
+            (new Response())->redirect('/admin/login');
         }
 
         $request->user = $user;

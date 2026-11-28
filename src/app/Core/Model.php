@@ -16,6 +16,16 @@ abstract class Model
     protected array $attributes = [];
     protected bool $exists = false;
 
+    /**
+     * hydrate 时的原始快照。
+     *
+     * update() 只写「与快照不同」的字段：整行覆盖写会在并发下把别人刚改的列
+     * 一起写回旧值（登录写 last_login 时回滚管理员的降权/禁用就是典型）。
+     *
+     * @var array<string, mixed>
+     */
+    protected array $original = [];
+
     public function __construct(array $attributes = [])
     {
         $this->fill($attributes);
@@ -25,6 +35,7 @@ abstract class Model
     {
         $model = new static($row);
         $model->exists = true;
+        $model->original = $row;
         return $model;
     }
 
@@ -88,6 +99,8 @@ abstract class Model
             if (static::$incrementing) {
                 $this->attributes[static::$primaryKey] = (int) Database::getInstance()->lastInsertId();
             }
+            // 插入成功后建立快照，后续 save() 才会走差异更新。
+            $this->original = $this->attributes;
             return true;
         }
         return false;
@@ -97,16 +110,41 @@ abstract class Model
     {
         $data = array_intersect_key($this->attributes, array_flip(static::$fillable));
         unset($data[static::$primaryKey]);
-        if (empty($data)) return false;
 
-        $sets = implode(', ', array_map(fn($c) => "`{$c}` = ?", array_keys($data)));
+        // 只取真正变化的列。空 diff 不是失败：表单原样提交、登录只更 last_login 都属正常。
+        $changed = [];
+        foreach ($data as $column => $value) {
+            if (!array_key_exists($column, $this->original)) {
+                $changed[$column] = $value;
+                continue;
+            }
+            $before = $this->original[$column];
+            if ($before === $value) {
+                continue;
+            }
+            // DB 取回的值一律是字符串；null 与 '' 在写入侧等价，不做无意义的类型翻转。
+            if ((string) $before !== (string) $value) {
+                $changed[$column] = $value;
+            }
+        }
+        if ($changed === []) {
+            return true;
+        }
+
+        $sets = implode(', ', array_map(fn($c) => "`{$c}` = ?", array_keys($changed)));
         $sql = "UPDATE `" . static::$table . "` SET {$sets} WHERE `" . static::$primaryKey . "` = ?";
 
-        $values = array_values($data);
+        $values = array_values($changed);
         $values[] = $this->attributes[static::$primaryKey];
 
         $stmt = Database::getInstance()->prepare($sql);
-        return $stmt->execute($values);
+        $ok = $stmt->execute($values);
+        if ($ok) {
+            foreach ($changed as $column => $value) {
+                $this->original[$column] = $value;
+            }
+        }
+        return $ok;
     }
 
     public function delete(): bool
@@ -190,6 +228,32 @@ abstract class Model
         $stmt->execute([$value]);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
         return $row ? static::hydrate($row) : null;
+    }
+
+    /**
+     * 一次取回多行（替代「循环 find」）。
+     *
+     * @param list<int|string> $values
+     * @return array<int, static>
+     */
+    public static function whereIn(string $column, array $values): array
+    {
+        $column = self::assertIdentifier($column);
+        $clean = [];
+        foreach ($values as $value) {
+            if (is_int($value) || is_string($value)) {
+                $clean[$value] = true;
+            }
+        }
+        if ($clean === []) {
+            return [];
+        }
+        $list = array_keys($clean);
+        $placeholders = implode(',', array_fill(0, count($list), '?'));
+        $sql = "SELECT * FROM `" . static::$table . "` WHERE `{$column}` IN ({$placeholders})";
+        $stmt = Database::getInstance()->prepare($sql);
+        $stmt->execute($list);
+        return array_map(fn($row) => static::hydrate($row), $stmt->fetchAll(PDO::FETCH_ASSOC));
     }
 
     public static function count(string $where = '', array $params = []): int

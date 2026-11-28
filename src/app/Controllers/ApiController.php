@@ -18,21 +18,20 @@ class ApiController extends Controller
 
     protected function json(mixed $data, int $status = 200): never
     {
-        try {
-            $origins = trim((string) \App\Models\Setting::get('cors_origins', ''));
-            if ($origins !== '') {
-                $allowed = array_map('trim', explode(',', $origins));
-                $origin = (string) ($_SERVER['HTTP_ORIGIN'] ?? '');
-                if ($origin !== '' && in_array($origin, $allowed, true)) {
-                    header('Access-Control-Allow-Origin: ' . $origin);
-                    header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-                    header('Access-Control-Allow-Headers: Content-Type, X-API-Key');
-                    header('Vary: Origin');
-                }
-            }
-        } catch (\Throwable) {
-        }
+        \App\Core\Cors::apply();
         parent::json($data, $status);
+    }
+
+    /**
+     * OPTIONS 预检：浏览器带 X-API-Key 的跨域请求会先发这一发。
+     * 之前没有 OPTIONS 路由，预检 404 → 跨域调用在浏览器里直接不可用。
+     */
+    public function preflight(Request $request): void
+    {
+        \App\Core\Cors::apply();
+        header('Allow: GET, OPTIONS');
+        http_response_code(204);
+        exit;
     }
 
     /** 非法 size 不静默回退，直接 400 并列出合法值。 */
@@ -231,8 +230,17 @@ class ApiController extends Controller
     public function stats(Request $request): void
     {
         // total_images 只统计 process_status='done'，与 /images、/random 同口径。
-        $totalImages = Image::count("status = 'active' AND process_status = 'done'");
-        $totalCategories = Category::count();
+        // 60s 缓存：聚合值不需要实时，避免每次调用都做一次大表 COUNT。
+        $totalImages = \App\Core\Cache::remember(
+            'count.images.done',
+            60,
+            static fn() => Image::count("status = 'active' AND process_status = 'done'")
+        );
+        $totalCategories = \App\Core\Cache::remember(
+            'count.categories',
+            60,
+            static fn() => Category::count()
+        );
 
         $this->json([
             'success' => true,

@@ -33,6 +33,8 @@ class Database
             PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES => false,
+            // 连接超时：MySQL 主机不可达时不能吊死 FPM 子进程（默认按 default_socket_timeout 可等 60s+）。
+            PDO::ATTR_TIMEOUT => 5,
             PDO::MYSQL_ATTR_INIT_COMMAND => "SET NAMES utf8mb4 COLLATE utf8mb4_unicode_ci",
         ]);
 

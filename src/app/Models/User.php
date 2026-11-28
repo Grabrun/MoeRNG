@@ -8,7 +8,7 @@ use App\Core\Model;
 class User extends Model
 {
     protected static string $table = 'users';
-    protected static array $fillable = ['username', 'email', 'password', 'role', 'status', 'last_login', 'remember_token', 'remember_expires'];
+    protected static array $fillable = ['username', 'email', 'password', 'role', 'status', 'last_login', 'remember_token', 'remember_expires', 'session_revoked_at'];
 
     public function setPassword(string $password): void
     {
@@ -83,5 +83,28 @@ class User extends Model
         $this->remember_token = null;
         $this->remember_expires = null;
         $this->save();
+    }
+
+    /**
+     * 吊销所有既有登录态：清 remember token，并记录吊销时间。
+     * AuthMiddleware 用 session.auth_at 与本列比对，早于本列的会话一律要求重登。
+     * 改密与禁用都走这里 —— 「踢人」必须真的踢掉。
+     */
+    public function revokeSessions(): void
+    {
+        $this->session_revoked_at = date('Y-m-d H:i:s');
+        $this->remember_token = null;
+        $this->remember_expires = null;
+        $this->save();
+    }
+
+    /** 当前会话是否建立于最后一次吊销之前。 */
+    public function sessionRevoked(int $authAt): bool
+    {
+        if ($authAt <= 0 || $this->session_revoked_at === null) {
+            return false;
+        }
+        $revokedAt = strtotime((string) $this->session_revoked_at);
+        return $revokedAt !== false && $authAt < $revokedAt;
     }
 }

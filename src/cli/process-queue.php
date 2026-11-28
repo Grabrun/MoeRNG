@@ -1,6 +1,13 @@
 <?php
 declare(strict_types=1);
 
+// Web 可达性守卫：cli/ 已在 nginx.conf.example 与 .htaccess 中拒绝，但部署配置
+// 可能漏改；脚本自身也必须拒绝非 CLI 执行，否则匿名 GET 会真的跑一批队列。
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
+
 /**
  * 处理图片队列（CLI）。用法:
  *   php cli/process-queue.php                 # 把积压清空后退出（适合 cron）

@@ -360,46 +360,79 @@ class Image extends Model
      */
     public static function random(?int $categoryId = null, ?string $device = null): ?self
     {
-        if ($categoryId !== null) {
-            $ids = self::getCategoryAndChildIds($categoryId);
-            if (empty($ids)) return null;
-
-            $placeholders = implode(',', array_fill(0, count($ids), '?'));
-            $where  = "status = 'active' AND process_status = 'done' AND category_id IN ({$placeholders})";
-            $params = $ids;
-        } else {
-            $where  = "status = 'active' AND process_status = 'done'";
-            $params = [];
-        }
-
+        [$where, $params] = self::scopeForCategory($categoryId);
         $dir = self::orientationSql($device);
-
-        $pdo = Database::getInstance();
 
         // 无 device 时只跑一轮，与旧行为完全一致；有 device 时第二轮是不带方向的兜底
         foreach ($dir === '' ? [''] : [$dir, ''] as $cond) {
-            $scope = $where . $cond;
-            $cnt = $pdo->prepare("SELECT COUNT(*) FROM images WHERE {$scope}");
-            $cnt->execute($params);
-            $total = (int) $cnt->fetchColumn();
-            if ($total === 0) continue;
-
-            // COUNT 与 SELECT 非同一快照，OFFSET 可能落在存活集之外 → 重试后回退 LIMIT 1。
-            for ($attempt = 0; $attempt < 2; $attempt++) {
-                $offset = random_int(0, $total - 1);
-                $stmt = $pdo->prepare("SELECT * FROM images WHERE {$scope} LIMIT 1 OFFSET {$offset}");
-                $stmt->execute($params);
-                $row = $stmt->fetch(\PDO::FETCH_ASSOC);
-                if ($row) return self::hydrate($row);
+            $row = self::sampleRowIn($where . $cond, $params);
+            if ($row !== null) {
+                return self::hydrate($row);
             }
-
-            $stmt = $pdo->prepare("SELECT * FROM images WHERE {$scope} LIMIT 1");
-            $stmt->execute($params);
-            $row = $stmt->fetch(\PDO::FETCH_ASSOC);
-            if ($row) return self::hydrate($row);
         }
 
         return null;
+    }
+
+    /**
+     * 分类范围条件（含全部后代）。random() 与 randomBatch() 共用，避免两套口径。
+     *
+     * @return array{0: string, 1: array<int, int>}
+     */
+    private static function scopeForCategory(?int $categoryId): array
+    {
+        if ($categoryId === null) {
+            return ["`status` = 'active' AND `process_status` = 'done'", []];
+        }
+
+        $ids = self::getCategoryAndChildIds($categoryId);
+        if ($ids === []) {
+            return ['0 = 1', []];
+        }
+
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        return [
+            "`status` = 'active' AND `process_status` = 'done' AND `category_id` IN ({$placeholders})",
+            $ids,
+        ];
+    }
+
+    /**
+     * 区间随机取一行：MIN/MAX 定界 → 随机 id → 取第一条 id >= 随机值 → 回绕兜底。
+     *
+     * 复杂度 O(log n)。原实现是 COUNT(*) + LIMIT 1 OFFSET n，两者都随行数线性增长；
+     * 这是 /api/v1/random 的主路径，图库越大越慢，因此换成主键区间采样。
+     * 分布按 id 间隙加权（删图留下空洞时略有偏斜），对「随机图」场景足够。
+     *
+     * @param array<int, int> $params
+     * @return array<string, mixed>|null
+     */
+    private static function sampleRowIn(string $where, array $params): ?array
+    {
+        $pdo = Database::getInstance();
+
+        $agg = $pdo->prepare("SELECT MIN(`id`) AS lo, MAX(`id`) AS hi FROM `images` WHERE {$where}");
+        $agg->execute($params);
+        $range = $agg->fetch(\PDO::FETCH_ASSOC);
+        if (!is_array($range) || $range['lo'] === null || $range['hi'] === null) {
+            return null;
+        }
+        $lo = (int) $range['lo'];
+        $hi = (int) $range['hi'];
+
+        $q = $pdo->prepare("SELECT * FROM `images` WHERE {$where} AND `id` >= ? ORDER BY `id` ASC LIMIT 1");
+        for ($i = 0; $i < 3; $i++) {
+            $q->execute(array_merge($params, [random_int($lo, $hi)]));
+            $row = $q->fetch(\PDO::FETCH_ASSOC);
+            if ($row !== false) {
+                return $row;
+            }
+        }
+
+        // 随机点全部落在删图留下的 id 空洞里：从区间头回绕，保证不空手
+        $q->execute(array_merge($params, [$lo]));
+        $row = $q->fetch(\PDO::FETCH_ASSOC);
+        return $row === false ? null : $row;
     }
 
     /** 构图条件：pc=横图（含方图），pe=竖图，其余不过滤。与 random() 共用一处，避免两套口径。 */
@@ -410,7 +443,12 @@ class Image extends Model
         return '';
     }
 
-    /** 随机取某分类（null = 未分类）下的 N 张 active 图；COUNT + 随机窗口，避免 ORDER BY RAND() 的 filesort。 */
+    /**
+     * 随机取某分类（null = 未分类）下的 N 张 active 图。
+     *
+     * 与 random() 同一套区间采样：随机起点 + 顺序取 limit 条 + 不足时排除已取 id 补齐。
+     * 不再用 COUNT(*) + OFFSET —— 两者的代价都随总量线性增长。
+     */
     public static function randomBatch(?int $categoryId, int $limit = 12, ?string $device = null): array
     {
         $limit = max(1, min(60, $limit));
@@ -427,22 +465,17 @@ class Image extends Model
 
         $pdo = Database::getInstance();
 
-        $cnt = $pdo->prepare("SELECT COUNT(*) FROM `images` WHERE {$where}");
-        $cnt->execute($params);
-        $total = (int) $cnt->fetchColumn();
-        if ($total === 0) {
+        $agg = $pdo->prepare("SELECT MIN(`id`) AS lo, MAX(`id`) AS hi FROM `images` WHERE {$where}");
+        $agg->execute($params);
+        $range = $agg->fetch(\PDO::FETCH_ASSOC);
+        if (!is_array($range) || $range['lo'] === null || $range['hi'] === null) {
             return [];
         }
 
-        if ($total <= $limit) {
-            $stmt = $pdo->prepare("SELECT * FROM `images` WHERE {$where} LIMIT {$limit}");
-            $stmt->execute($params);
-            return array_map(fn($row) => self::hydrate($row), $stmt->fetchAll(\PDO::FETCH_ASSOC));
-        }
-
-        $offset = random_int(0, $total - $limit);
-        $stmt = $pdo->prepare("SELECT * FROM `images` WHERE {$where} LIMIT {$limit} OFFSET {$offset}");
-        $stmt->execute($params);
+        $stmt = $pdo->prepare(
+            "SELECT * FROM `images` WHERE {$where} AND `id` >= ? ORDER BY `id` ASC LIMIT {$limit}"
+        );
+        $stmt->execute(array_merge($params, [random_int((int) $range['lo'], (int) $range['hi'])]));
         $rows = $stmt->fetchAll(\PDO::FETCH_ASSOC);
 
         // 并发删行导致取不满时补齐；必须排除已拿到的 id，否则同一张图渲染两次。
@@ -459,7 +492,7 @@ class Image extends Model
                 $fillWhere  .= " AND `id` NOT IN ({$ph})";
                 foreach ($taken as $tid) $fillParams[] = $tid;
             }
-            $st2 = $pdo->prepare("SELECT * FROM `images` WHERE {$fillWhere} LIMIT {$fill}");
+            $st2 = $pdo->prepare("SELECT * FROM `images` WHERE {$fillWhere} ORDER BY `id` ASC LIMIT {$fill}");
             $st2->execute($fillParams);
             $rows = array_merge($rows, $st2->fetchAll(\PDO::FETCH_ASSOC));
         }

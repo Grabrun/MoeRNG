@@ -13,6 +13,11 @@ class RateLimitMiddleware
 {
     public function handle(Request $request, callable $next): mixed
     {
+        // 预检不是业务请求：不计数、不限流。
+        if ($request->method === 'OPTIONS') {
+            return $next($request);
+        }
+
         if (Setting::get('api_rate_limit_enabled', '0') !== '1') {
             return $next($request);
         }
@@ -39,11 +44,15 @@ class RateLimitMiddleware
 
         $this->ensureRateLimitTable();
 
-        try {
-            Database::getInstance()
-                ->prepare('DELETE FROM rate_limits WHERE expires_at < ?')
-                ->execute([$now]);
-        } catch (\Throwable) {
+        // 过期行清理降频：每个请求都删一次等于给每次 API 调用加一条写语句。
+        // 1% 概率触发足够；过期行不参与当前窗口计数（window_key 不同），多留一会无副作用。
+        if (random_int(1, 100) === 1) {
+            try {
+                Database::getInstance()
+                    ->prepare('DELETE FROM rate_limits WHERE expires_at < ?')
+                    ->execute([$now]);
+            } catch (\Throwable) {
+            }
         }
 
         // 原子 upsert：并发请求不会各自 SELECT 0 行后插入重复计数行。
@@ -54,6 +63,7 @@ class RateLimitMiddleware
         } catch (\Throwable $e) {
             // 计数不可用时必须 fail-closed，否则 DB 故障期等于静默取消限流。
             error_log('[MoeRNG] 限流计数写入失败，fail-closed 拒绝请求：' . $e->getMessage());
+            \App\Core\Cors::apply();
             $response = new Response();
             $response->json([
                 'success' => false,
@@ -76,6 +86,7 @@ class RateLimitMiddleware
         if ($afterCount > $maxRequests) {
             $retryAfter = $resetAt - $now;
             header("Retry-After: {$retryAfter}");
+            \App\Core\Cors::apply();
             $response = new Response();
             $response->json([
                 'success' => false,

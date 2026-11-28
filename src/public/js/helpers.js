@@ -1,4 +1,5 @@
-// MoeRNG 共享 helpers：在 app.js 之前加载，所有页面（含登录页）都使用。
+// MoeRNG 共享工具层：所有页面（含登录页）先于 app.js / front.js 加载。
+// 只放前后台通用能力；后台专用逻辑在 app.js，公共页不再下载。
 
 (function () {
     'use strict';
@@ -159,391 +160,131 @@ if (document.readyState === 'loading') {
     });
 })();
 
-(function () {
-    // 用 classList 与视图渲染的 hidden 类保持同一来源
-    var tabs = document.querySelectorAll('.settings-tab');
-    var groups = document.querySelectorAll('.settings-group');
-    tabs.forEach(function (tab) {
-        tab.addEventListener('click', function (e) {
-            var gid = tab.getAttribute('href').split('#')[1];
-            groups.forEach(function (g) { g.classList.toggle('hidden', g.dataset.group !== gid); });
-            tabs.forEach(function (t) { t.classList.toggle('btn-primary', t === tab); });
-        });
-    });
-    var box = document.getElementById('settings-search');
-    if (box) {
-        box.addEventListener('input', function () {
-            var q = box.value.trim().toLowerCase();
-            groups.forEach(function (g) {
-                if (g.classList.contains('hidden')) return;
-                g.querySelectorAll('.setting-item').forEach(function (item) {
-                    item.style.display = (q === '' || item.dataset.search.indexOf(q) !== -1) ? '' : 'none';
-                });
-            });
-        });
-    }
-    document.querySelectorAll('.toggle input[type=checkbox]').forEach(function (cb) {
-        cb.addEventListener('change', function () {
-            var text = cb.closest('.toggle-wrap').querySelector('.toggle-text');
-            if (text) text.textContent = cb.checked ? '已开启' : '已关闭';
-        });
-    });
+// ── 共享 UI 工具（app.js / front.js 不再各存一份）────────────────────────────
 
-    var csrfMeta = document.querySelector('meta[name="csrf-token"]');
-    var csrf = csrfMeta ? csrfMeta.content : '';
-    document.querySelectorAll('[data-logo-upload]').forEach(function (btn) {
-        var field = btn.dataset.logoUpload;
-        var fileInput = document.getElementById('logo-file-' + field);
-        var urlInput = document.querySelector('.logo-uploader[data-field="' + field + '"] input[name="' + field + '"]');
-        btn.addEventListener('click', function () {
-            fileInput.click();
-        });
-        fileInput.addEventListener('change', function () {
-            var f = fileInput.files[0];
-            if (!f) return;
-            var reader = new FileReader();
-            reader.onload = function (e) {
-                var img = document.getElementById('logo-preview-' + field);
-                img.src = e.target.result;
-                img.style.display = 'block';
-                var hint = document.getElementById('logo-default-hint-' + field);
-                if (hint) hint.style.display = 'none';
-            };
-            reader.readAsDataURL(f);
-            var fd = new FormData();
-            fd.append('logo_file', f);
-            fd.append('_csrf_token', csrf);
-            btn.disabled = true;
-            btn.textContent = '上传中…';
-            fetch('/admin/settings/logo-upload', { method: 'POST', body: fd })
-                .then(function (r) { return r.json(); })
-                .then(function (res) {
-                    btn.disabled = false;
-                    btn.textContent = '上传';
-                    if (res.success) {
-                        urlInput.value = res.url;
-                        var img = document.getElementById('logo-preview-' + field);
-                        img.src = res.url;
-                        img.style.display = 'block';
-                        var hint = document.getElementById('logo-default-hint-' + field);
-                        if (hint) hint.style.display = 'none';
-                        var row = btn.closest('.logo-upload-row');
-                        if (row && !row.querySelector('[data-logo-remove]')) {
-                            var rm = document.createElement('button');
-                            rm.type = 'button';
-                            rm.className = 'btn btn-sm';
-                            rm.setAttribute('data-logo-remove', field);
-                            rm.textContent = '移除 Logo';
-                            row.insertBefore(rm, urlInput);
-                            bindLogoRemove(rm);
-                        }
-                        if (window.toast) toast('Logo 上传成功', 'success');
-                        else alert('Logo 上传成功');
-                    } else {
-                        if (window.toast) toast(res.message || '上传失败', 'error');
-                        else alert(res.message || '上传失败');
-                    }
-                })
-                .catch(function () {
-                    btn.disabled = false;
-                    btn.textContent = '上传';
-                    if (window.toast) toast('网络错误，请重试', 'error');
-                    else alert('网络错误，请重试');
-                });
-        });
-    });
-    function bindLogoRemove(btn) {
-        btn.addEventListener('click', function () {
-            var field = btn.dataset.logoRemove;
-            var urlInput = document.querySelector('.logo-uploader[data-field="' + field + '"] input[name="' + field + '"]');
-            urlInput.value = '';
-            var img = document.getElementById('logo-preview-' + field);
-            img.src = '/assets/logo.png';
-            img.style.display = 'block';
-            var hint = document.getElementById('logo-default-hint-' + field);
-            if (hint) hint.style.display = '';
-            btn.style.display = 'none';
-        });
-    }
-    document.querySelectorAll('[data-logo-remove]').forEach(bindLogoRemove);
-})();
+window.showToast = function(message, type = 'info', duration = 5000) {
+    const container = document.querySelector('.toast-container') || createToastContainer();
+    const toast = document.createElement('div');
+    toast.className = 'toast ' + type;
+    toast.textContent = message;
+    toast.style.cursor = 'pointer';
+    container.appendChild(toast);
+    const timer = setTimeout(() => { toast.remove(); }, duration);
+    toast.addEventListener('click', () => { clearTimeout(timer); toast.remove(); });
+};
 
-function editUser(id, username, email, role) {
-    document.getElementById('user-modal-title').textContent = '编辑用户';
-    document.getElementById('user-id').value = id;
-    document.getElementById('user-username').value = username;
-    document.getElementById('user-email').value = email;
-    document.getElementById('user-role').value = role;
-    document.getElementById('user-password').value = '';
-    document.getElementById('pwd-hint').textContent = '(留空不修改)';
-    document.getElementById('user-form').action = '/admin/users/update';
-    document.getElementById('user-modal').classList.add('active');
-}
-if (document.getElementById('user-modal')) {
-    var newUserBtn = document.querySelector('[data-open-modal="user-modal"]');
-    if (newUserBtn) newUserBtn.addEventListener('click', function() {
-        document.getElementById('user-modal-title').textContent = '新建用户';
-        document.getElementById('user-id').value = '';
-        document.getElementById('user-username').value = '';
-        document.getElementById('user-email').value = '';
-        document.getElementById('user-password').value = '';
-        document.getElementById('pwd-hint').textContent = '';
-        document.getElementById('user-form').action = '/admin/users/create';
-    });
+function createToastContainer() {
+    const container = document.createElement('div');
+    container.className = 'toast-container';
+    document.body.appendChild(container);
+    return container;
 }
 
-var t=localStorage.getItem('moerng-theme');if(!t){t='dark';}document.documentElement.setAttribute('data-theme',t);
-
-    (function () {
-        var links = document.querySelectorAll('.site-nav-links a');
-        links.forEach(function (a) {
-            a.addEventListener('click', function () {
-                links.forEach(function (x) { x.classList.remove('active'); });
-                a.classList.add('active');
-            });
-        });
-    })();
-    (function () {
-        var menu = document.querySelector('.site-nav-menu');
-        if (!menu) return;
-        var sync = function () { menu.removeAttribute('open'); };
-        if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) sync();
-        window.addEventListener('resize', function () {
-            if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) sync();
-        });
-    })();
-
-var t=localStorage.getItem('moerng-theme');if(!t){t='dark';}document.documentElement.setAttribute('data-theme',t);
-
-(function() {
-    const table = document.getElementById('profile-table');
-    if (!table) return;
-    const form = document.getElementById('profile-form');
-    const modal = document.getElementById('profile-modal');
-    const submitBtn = document.getElementById('profile-submit');
-    const title = document.getElementById('profile-modal-title');
-
-    // 各 provider 的字段定义：null = 该 provider 隐藏此字段
-    const PV_FIELDS = {
-        cos:   { key:{l:'SecretId', p:'AKID 开头', r:true}, secret:{l:'SecretKey', p:'', r:true},
-                 region:{l:'Region', p:'ap-guangzhou / ap-shanghai…', r:true},
-                 bucket:{l:'Bucket', p:'mybucket-1250000000（需带 APPID）', r:true}, endpoint:null,
-                 cdn:{l:'CDN 加速域名（可选）', p:'https://cdn.example.com', r:false},
-                 source_domain:{l:'自定义源站域名（可选）', p:'在 COS 控制台「自定义源站域名」绑定后填入', r:false},
-                 signed_ttl:{l:'签名链接有效期（秒）', p:'300（5 分钟，对象存储预签名/本地临时链接）', r:false} },
-        oss:   { key:{l:'AccessKeyId', p:'LTAI 开头', r:true}, secret:{l:'AccessKeySecret', p:'', r:true},
-                 region:{l:'Region', p:'cn-hangzhou / oss-cn-…', r:true},
-                 bucket:{l:'Bucket', p:'mybucket', r:true}, endpoint:null,
-                 cdn:{l:'CDN 加速域名（可选）', p:'https://cdn.example.com', r:false},
-                 source_domain:{l:'自定义源站域名（可选）', p:'在 OSS 控制台绑定自定义域名后填入', r:false},
-                 signed_ttl:{l:'签名链接有效期（秒）', p:'300（5 分钟，对象存储预签名/本地临时链接）', r:false} },
-        aws:   { key:{l:'Access Key ID', p:'AKIA 开头', r:true}, secret:{l:'Secret Access Key', p:'', r:true},
-                 region:{l:'Region', p:'us-east-1 / ap-southeast-1…', r:true},
-                 bucket:{l:'Bucket', p:'mybucket', r:true}, endpoint:null,
-                 cdn:{l:'CDN 加速域名（可选）', p:'https://cdn.example.com', r:false},
-                 source_domain:{l:'自定义源站域名（可选）', p:'S3 兼容网关或自定义 CNAME（如 MinIO/R2），留空用 region 默认域名', r:false},
-                 signed_ttl:{l:'签名链接有效期（秒）', p:'300（5 分钟，对象存储预签名/本地临时链接）', r:false} },
-        obs:   { key:{l:'Access Key', p:'', r:true}, secret:{l:'Secret Key', p:'', r:true}, region:null,
-                 bucket:{l:'Bucket', p:'mybucket', r:true},
-                 endpoint:{l:'Endpoint', p:'https://obs.cn-north-4.myhuaweicloud.com', r:true},
-                 cdn:{l:'CDN 加速域名（可选）', p:'https://cdn.example.com', r:false},
-                 source_domain:{l:'自定义源站域名（可选）', p:'OBS 绑定自定义域名后填入（优先于 Endpoint）', r:false},
-                 signed_ttl:{l:'签名链接有效期（秒）', p:'300（5 分钟，对象存储预签名/本地临时链接）', r:false} },
-        upyun: { bucket:{l:'服务名（Service = Bucket）', p:'mybucket', r:true},
-                 key:{l:'操作员名（Operator）', p:'', r:true}, secret:{l:'操作员密码（Password）', p:'', r:true},
-                 region:null, endpoint:null,
-                 cdn:{l:'CDN 加速域名（可选）', p:'https://cdn.example.com', r:false},
-                 source_domain:{l:'自定义源站域名（可选）', p:'又拍云控制台绑定域名后填入', r:false},
-                 signed_ttl:{l:'签名链接有效期（秒）', p:'300（5 分钟，对象存储预签名/本地临时链接）', r:false},
-                 token_key:{l:'Token 防盗链密钥（可选）', p:'又拍云控制台「防盗链」密钥；留空=不签名', r:false} },
-        qiniu: { key:{l:'Access Key', p:'', r:true}, secret:{l:'Secret Key', p:'', r:true},
-                 region:{l:'区域（Region）', p:'z0(华东) / z1(华北) / z2(华南) / z3(华东2) / as0(新加坡) / na0(北美)', r:true},
-                 bucket:{l:'空间名（Bucket）', p:'mybucket', r:true}, endpoint:null,
-                 cdn:{l:'CDN 下载域名（可选）', p:'https://cdn.example.com', r:false},
-                 source_domain:{l:'自定义源站域名（可选）', p:'七牛控制台绑定域名后填入', r:false},
-                 signed_ttl:{l:'签名链接有效期（秒）', p:'300（5 分钟，对象存储预签名/本地临时链接）', r:false} },
-    };
-    // 凭据字段编辑时留空 = 保留原值
-    const SECRET_FIELDS = { key: 1, secret: 1, token_key: 1 };
-
-    function applyProvider(pv) {
-        const def = PV_FIELDS[pv] || PV_FIELDS.cos;
-        document.querySelectorAll('.pv-field').forEach(function(el) {
-            const f = el.dataset.field;
-            const d = def[f];
-            if (!d) { el.classList.add('hidden'); return; }
-            el.classList.remove('hidden');
-            const label = el.querySelector('.pv-label');
-            const req = el.querySelector('.pv-req');
-            const input = el.querySelector('input');
-            if (label) label.textContent = d.l;
-            if (req) req.style.display = d.r ? 'inline' : 'none';
-            if (input && !input.value) input.placeholder = d.p || '';
-        });
+window.copyText = async function(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+        try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* fall through */ }
     }
-    document.getElementById('profile-provider').addEventListener('change', function() {
-        applyProvider(this.value);
-    });
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    ta.remove();
+    return ok;
+};
 
-    function toggleFields() {
-        const isS3 = document.getElementById('profile-driver').value === 's3';
-        document.getElementById('profile-local-fields').classList.toggle('hidden', isS3);
-        document.getElementById('profile-s3-fields').classList.toggle('hidden', !isS3);
-        document.getElementById('profile-provider-group').classList.toggle('hidden', !isS3);
-        if (isS3) applyProvider(document.getElementById('profile-provider').value);
-    }
-    document.getElementById('profile-driver').addEventListener('change', toggleFields);
+const UX_ICON = {
+    close: '<svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M6 6l12 12"/><path d="M18 6L6 18"/></svg>',
+    prev: '<svg class="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7"/></svg>',
+    next: '<svg class="ic" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7"/></svg>',
+    copy: '<svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>',
+    check: '<svg class="ic" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4.5 12.5l5 5 10-11"/></svg>',
+    imageOff: '<svg class="ic" width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="5" width="16" height="14" rx="2.5"/><path d="M4 5.5L20 18.5"/><path d="M20 5.5L4 18.5"/></svg>',
+    menu: '<svg class="ic" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg>'
+};
 
-    function resetForm(mode, row) {
-        form.reset();
-        document.getElementById('profile-id').value = row ? row.dataset.id : '';
-        document.getElementById('profile-name').value = row ? row.dataset.name : '';
-        document.getElementById('profile-driver').value = row ? (row.dataset.driver || 'local') : 'local';
-        document.getElementById('profile-provider').value = row ? (row.dataset.provider || 'cos') : 'cos';
-
-        let cfg = {};
-        try { cfg = row ? JSON.parse(row.dataset.config || '{}') : {}; } catch (e) { cfg = {}; }
-        document.getElementById('profile-cfg-path').value = cfg.path || '';
-        document.getElementById('profile-cfg-cdn-local').value = cfg.cdn || '';
-        document.getElementById('profile-cfg-key').value = '';
-        document.getElementById('profile-cfg-secret').value = '';
-        document.getElementById('profile-cfg-token-key').value = '';
-        document.getElementById('profile-cfg-region').value = cfg.region || '';
-        document.getElementById('profile-cfg-bucket').value = cfg.bucket || '';
-        document.getElementById('profile-cfg-endpoint').value = cfg.endpoint || '';
-        document.getElementById('profile-cfg-cdn').value = cfg.cdn || '';
-        document.getElementById('profile-cfg-source-domain').value = cfg.source_domain || '';
-        document.getElementById('profile-cfg-signed-ttl').value = cfg.signed_ttl || '';
-        document.getElementById('profile-cfg-signed-ttl-local').value = cfg.signed_ttl || '';
-        document.getElementById('profile-is-default').checked = row ? row.dataset.default === '1' : false;
-
-        toggleFields();
-        if (mode === 'update') {
-            document.getElementById('profile-cfg-key').placeholder = '留空则保持原值';
-            document.getElementById('profile-cfg-secret').placeholder = '留空则保持原值';
-            document.getElementById('profile-cfg-token-key').placeholder = '留空则保持原值';
-        }
-        title.textContent = mode === 'update' ? '编辑存储实例' : '新增存储实例';
-        submitBtn.textContent = mode === 'update' ? '保存修改' : '创建实例';
-    }
-
-    document.getElementById('profile-new').addEventListener('click', function() {
-        resetForm('create', null);
-        modal.classList.add('active');
-    });
-
-    submitBtn.addEventListener('click', async function() {
-        const id = document.getElementById('profile-id').value;
-        const mode = id ? 'update' : 'create';
-        // local 用自己的 ttl / cdn 输入：driver=local 时 s3 那组是隐藏的
-        const _ttlEl = document.getElementById('profile-driver').value === 's3'
-            ? document.getElementById('profile-cfg-signed-ttl')
-            : document.getElementById('profile-cfg-signed-ttl-local');
-        const _cdnEl = document.getElementById('profile-driver').value === 's3'
-            ? document.getElementById('profile-cfg-cdn')
-            : document.getElementById('profile-cfg-cdn-local');
-        const payload = {
-            id: id,
-            name: document.getElementById('profile-name').value.trim(),
-            driver: document.getElementById('profile-driver').value,
-            provider: document.getElementById('profile-provider').value,
-            cfg_key: document.getElementById('profile-cfg-key').value.trim(),
-            cfg_secret: document.getElementById('profile-cfg-secret').value,
-            cfg_region: document.getElementById('profile-cfg-region').value.trim(),
-            cfg_bucket: document.getElementById('profile-cfg-bucket').value.trim(),
-            cfg_endpoint: document.getElementById('profile-cfg-endpoint').value.trim(),
-            cfg_cdn: _cdnEl ? _cdnEl.value.trim() : '',
-            cfg_source_domain: document.getElementById('profile-cfg-source-domain').value.trim(),
-            cfg_signed_ttl: _ttlEl ? _ttlEl.value.trim() : '',
-            cfg_token_key: document.getElementById('profile-cfg-token-key').value,
-            cfg_path: document.getElementById('profile-cfg-path').value.trim(),
-            is_default: document.getElementById('profile-is-default').checked ? '1' : '0'
-        };
-        if (!payload.name) { showToast('请填写实例名称', 'error'); return; }
-        if (payload.driver === 's3') {
-            const def = PV_FIELDS[payload.provider] || PV_FIELDS.cos;
-            const miss = [];
-            for (const f in def) {
-                if (mode === 'update' && SECRET_FIELDS[f]) continue;
-                if (def[f] && def[f].r && !(payload['cfg_' + f] || '').trim()) {
-                    miss.push(def[f].l);
-                }
-            }
-            if (miss.length) {
-                showToast('对象存储实例需填写完整的：' + miss.join(' / '), 'error'); return;
-            }
-        }
-
-        submitBtn.disabled = true;
-        try {
-            const result = await adminPost('/admin/storage/profiles/' + mode, payload);
-            modal.classList.remove('active');
-            showToast(result.message, 'success');
-            setTimeout(() => window.location.reload(), 500);
-        } catch (err) {
-            showToast(err.message, 'error');
-        } finally {
-            submitBtn.disabled = false;
-        }
-    });
-
-    table.addEventListener('click', async function(e) {
-        const btn = e.target.closest('[data-profile-action]');
+function initCopyButtons() {
+    // 与 front.js 同一实现：document 委托，动态插入的 .copy-btn 无需重新绑定
+    document.addEventListener('click', async function (e) {
+        const btn = e.target && e.target.closest ? e.target.closest('.copy-btn') : null;
         if (!btn) return;
-        e.preventDefault();
-        const row = btn.closest('tr');
-        const id = row?.dataset.id;
-        const action = btn.dataset.profileAction;
-
-        if (action === 'edit') { resetForm('update', row); modal.classList.add('active'); return; }
-
-        if (action === 'delete') {
-            if (!confirm('确定删除存储实例「' + (row?.dataset.name || '') + '」？此操作不可撤销。')) return;
+        let text = '';
+        if (btn.dataset.copyText !== undefined) {
+            text = btn.dataset.copyText;
+        } else if (btn.dataset.copy) {
+            const target = document.getElementById(btn.dataset.copy);
+            if (target) text = target.textContent;
         }
-
-        btn.disabled = true;
-        try {
-            const url = '/admin/storage/profiles/' + action;
-            const result = await adminPost(url, { id: id });
-            showToast(result.message, 'success');
-            setTimeout(() => window.location.reload(), 400);
-        } catch (err) {
-            showToast(err.message, 'error');
-            btn.disabled = false;
-        }
+        if (!text) return;
+        const ok = await copyText(text.trim());
+        const orig = btn.innerHTML;
+        btn.innerHTML = UX_ICON.check + (ok ? ' 已复制' : ' 复制失败');
+        btn.classList.toggle('copied', ok);
+        setTimeout(() => { btn.innerHTML = orig; btn.classList.remove('copied'); }, 2000);
     });
-})();
-
-if (document.getElementById('category-modal')) {
-function editCategory(id, name, slug, desc, parentId, sort) {
-    document.getElementById('category-modal-title').textContent = '编辑分类';
-    document.getElementById('cat-id').value = id;
-    document.getElementById('cat-name').value = name;
-    document.getElementById('cat-slug').value = slug;
-    document.getElementById('cat-desc').value = desc;
-    document.getElementById('cat-parent').value = parentId;
-    document.getElementById('cat-sort').value = sort;
-    document.getElementById('category-form').action = '/admin/categories/update';
-    document.getElementById('category-modal').classList.add('active');
 }
 
-var newCatBtn = document.querySelector('[data-open-modal="category-modal"]');
-if (newCatBtn) newCatBtn.addEventListener('click', function() {
-    document.getElementById('category-modal-title').textContent = '新建分类';
-    document.getElementById('cat-id').value = '';
-    document.getElementById('cat-name').value = '';
-    document.getElementById('cat-slug').value = '';
-    document.getElementById('cat-desc').value = '';
-    document.getElementById('cat-parent').value = '';
-    document.getElementById('cat-sort').value = '0';
-    document.getElementById('category-form').action = '/admin/categories/create';
-});
-}
-
-var t=localStorage.getItem('moerng-theme');if(!t){t='dark';}document.documentElement.setAttribute('data-theme',t);
-
-function toggleStorageFields() {
-        const val = document.getElementById('storage-driver-select').value;
-        document.getElementById('local-fields').classList.toggle('hidden', val !== 'local');
-        document.getElementById('s3-fields').classList.toggle('hidden', val !== 's3');
+function initReveal() {
+    const els = document.querySelectorAll('.reveal');
+    if (!els.length) return;
+    if (!('IntersectionObserver' in window)) {
+        els.forEach(el => el.classList.add('in'));
+        return;
     }
+    const io = new IntersectionObserver(function(entries) {
+        entries.forEach(en => {
+            if (en.isIntersecting) {
+                en.target.classList.add('in');
+                io.unobserve(en.target);
+            }
+        });
+    }, { threshold: 0.08, rootMargin: '0px 0px -40px 0px' });
+    els.forEach(el => io.observe(el));
+}
+
+function initStatCount() {
+    const els = document.querySelectorAll('.stat-value[data-count]');
+    if (!els.length) return;
+    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduced || !('IntersectionObserver' in window)) {
+        els.forEach(el => { el.textContent = Number(el.dataset.count).toLocaleString(); });
+        return;
+    }
+    const io = new IntersectionObserver(function(entries) {
+        entries.forEach(en => {
+            if (!en.isIntersecting) return;
+            const el = en.target;
+            const target = Number(el.dataset.count) || 0;
+            const dur = 700;
+            const t0 = performance.now();
+            (function tick(t) {
+                const p = Math.min(1, (t - t0) / dur);
+                const eased = 1 - Math.pow(1 - p, 3);
+                el.textContent = Math.round(target * eased).toLocaleString();
+                if (p < 1) requestAnimationFrame(tick);
+                else el.textContent = target.toLocaleString();
+            })(t0);
+            io.unobserve(el);
+        });
+    }, { threshold: 0.4 });
+    els.forEach(el => io.observe(el));
+}
+
+function applyDynamicStyles() {
+    document.querySelectorAll('[data-h]').forEach(function (el) {
+        var h = parseInt(el.getAttribute('data-h'), 10);
+        if (!isNaN(h)) el.style.height = h + 'px';
+    });
+    document.querySelectorAll('[data-w]').forEach(function (el) {
+        var w = parseFloat(el.getAttribute('data-w'));
+        if (!isNaN(w)) el.style.width = w + '%';
+    });
+    document.querySelectorAll('[data-bg]').forEach(function (el) {
+        var bg = el.getAttribute('data-bg');
+        if (bg) el.style.background = bg;
+    });
+}

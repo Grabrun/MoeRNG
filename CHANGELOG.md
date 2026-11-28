@@ -9,6 +9,77 @@
 
 ## [未发布]
 
+### 加固 · 深度审计全量修复（2026-11-29）
+
+对 `docs/audit/2026-11-29-deep-audit.md` 的 31 项发现做全量修复，无对外契约变更。
+
+**安全 / 部署**
+
+- `cli/` 与 `sdk/` 未纳入拒绝清单，且 `cli/process-queue.php` 无 SAPI 守卫 —— 匿名请求
+  `/cli/process-queue.php` 会真的跑一批队列（GD 解码 + 云上传）。nginx 与 `.htaccess` 同步补齐
+  拒绝目录，三个 CLI 脚本统一加 `PHP_SAPI !== 'cli'` 守卫。
+- 改密 / 禁用账号不吊销既有登录态：新增 `users.session_revoked_at`，登录写 `session.auth_at`，
+  会话早于吊销时间即强制重登；改密与禁用都会清 `remember_token`。
+- 凭据加密密钥可被覆盖：`persistKey()` 原为无条件 `file_put_contents`，并发首次初始化或文件
+  损坏时会换新密钥，导致已存云凭据永久不可解。改为 `fopen('x')` 独占创建 + 文件损坏时失败关闭。
+- 登录时序枚举：账号不存在时也跑一次 bcrypt（`DUMMY_PASSWORD_HASH`），拉平响应时间。
+- CORS 预检缺失：新增 `Core\Cors`、`Router::options()` 与 4 条 OPTIONS 路由；鉴权/限流中间件
+  放行预检，并在 401/429/503 错误响应上补 CORS 头（否则浏览器读不到错误体）。
+- 验证码加固：逐字符随机字号/基线/颜色，干扰线改画在字符之后，再加两段随机弧线；校验改 `hash_equals`。
+- 安装入口的 `base_url` 改用 `Application::sanitizeHost()`，防首个访问者用伪造 Host 固化域名。
+- 备份目录拒绝落在 `public/`、`assets/`、`storage/uploads/` 等可被 Web 直出的位置。
+- 根 `.htaccess` 的 `<FilesMatch>` 加 Apache 2.2/2.4 双语法兜底（2.2 上 `Require` 会 500）。
+- `backfill-thumbs` / `backfill-hashes` 补 `RequireAdminMiddleware`（editor 不应触发全库重扫）。
+
+**运维 / 可靠性**
+
+- **备份列表、删除、轮转全部失效**：写入名带 8 位随机后缀，而 `groups()` 正则与 `delete()` 的
+  glob 都不认它 —— 后台备份列表恒空、`prune()` 永不删、删除恒失败，磁盘会无界增长。
+  两侧匹配已补随机后缀并兼容旧命名。
+- 自动备份移出请求路径：改为 shutdown + `fastcgi_finish_request()`，先发响应再跑全库 dump。
+- 全局异常兜底：`set_exception_handler` 输出可读 500（API 返回 JSON），并记录类名/文件/行号；
+  `PDO::ATTR_TIMEOUT = 5` 防 DB 不可达时吊死 FPM 子进程；配置文件解析失败给出明确提示。
+- 队列部分认领（`$marked !== count($ids)`）时已认领的行没有还原，会卡满 5 分钟复位窗口，已补回滚。
+- 队列改用 `driverForImage()` 严格解析存储实例：原先 `resolve()` 会静默回落默认实例，
+  实例被删后图片会传进错误的桶且事后无法归属。
+- 暂存清理加 10 分钟宽限期：上传是「先 move 再 INSERT」，原逻辑可能删掉刚落盘未入库的文件。
+- `sha256File()` 读失败时返回部分内容哈希 → 改为返回 null。
+- `$_FILES` 单文件形态（`name="images"` 而非 `images[]`）会让 `count(string)` 抛 TypeError → 先规整。
+- 批量删除改为一次 `whereIn` 取回（原先逐条 `find`），并限制单次 500 张。
+- `Image::save()` / `User::save()` 的返回值补校验，不再「失败也提示成功」。
+
+**数据一致性**
+
+- `Model::update()` 改为**差异更新**：只写与 hydrate 快照不同的列。原实现整行覆盖，
+  登录写 `last_login` 时可能把管理员刚做的降权/禁用回滚掉。
+- 空 diff 视为成功（原样提交表单不再报「保存失败」）。
+
+**性能**
+
+- 队列统计：`SUM(CASE WHEN ...)` 逐行求值用不上 `(process_status, thumb_meta)` 索引，
+  worker 每批扫两次全表 → 改为两条等值 `COUNT(*)`。
+- 随机取图：`COUNT(*) + LIMIT 1 OFFSET n` 的代价随图库规模线性增长 → 改为
+  `MIN/MAX` 定界 + 随机 id + `id >= ?` 取第一条 + 空洞回绕，并补 `idx_pick` / `idx_pick_cat`。
+  `randomBatch()` 同款改造（图库首屏与「换一批」同步受益）。
+- 列表 API 的 N+1：`Category::find()` 加请求级缓存，`/images?limit=100` 从 100 次分类查询降到 1 次。
+- 首页与 `/stats` 的聚合计数走 60s 文件缓存（`Core\Cache`），并在「清理缓存」里可手动清空。
+- 限流过期行清理从「每请求一次 DELETE」改为 1% 概率触发。
+
+**前端 / 工程质量**
+
+- `helpers.js` 按职责拆分：后台专用 UI（设置页、存储实例表单、用户/分类弹窗）移入 `app.js`，
+  公共页不再下载；`showToast` / `createToastContainer` / `copyText` / `UX_ICON` /
+  `initCopyButtons` / `initReveal` / `initStatCount` / `applyDynamicStyles` 收敛为一份；
+  删除 3 处重复的主题初始化与 1 处重复的导航块。`helpers.js` 549 → 约 290 行。
+- 契约测试从 gitignore 的 `.dsh/` 迁入 `tests/contract/`，新增总入口 `run_all.js`；
+  `dependency-audit` 从占位改为「SDK 版本台账漂移」门禁（`docs/DEPENDENCIES.md` +
+  `scripts/harness/deps_check.js`）。
+  接入 CI 的 workflow 改动因推送 token 缺 `workflow` scope 未能提交，以
+  `docs/ci/ci-workflow.patch` 形式随仓库分发（内含 PHP 8.4 对齐、契约测试与台账门禁三步），
+  应用方式见 `docs/ci/README.md`。
+- 新增 `audit_2026_11_29_fixes_test.js`（78 项）与 `front_boot_smoke_test.js`，
+  锁定本次全部修复不被回退。
+
 ### 修复 · 手机端可用性
 
 **首页「试一试」**

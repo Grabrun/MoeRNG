@@ -12,6 +12,28 @@ class Category extends Model
     // categories.status 列保留（历史 schema 兼容），但没有读取/切换入口，不再写入。
     protected static array $fillable = ['name', 'slug', 'description', 'parent_id', 'sort_order'];
 
+    /**
+     * 请求级按 id 缓存。
+     *
+     * 列表接口的每张图都要取分类名（imagePayload → Image::category()），
+     * 无缓存时 100 条/页 = 100 次主键查询。与 StorageProfile::rowCache 同款做法。
+     *
+     * @var array<int, self|null>
+     */
+    private static array $byIdCache = [];
+
+    public static function find(int|string $id): ?static
+    {
+        $key = (int) $id;
+        if ($key <= 0) {
+            return parent::find($id);
+        }
+        if (array_key_exists($key, self::$byIdCache)) {
+            return self::$byIdCache[$key];
+        }
+        return self::$byIdCache[$key] = parent::find($id);
+    }
+
     public function children(): array
     {
         return self::childrenRowsOf((int) $this->id, true);
@@ -102,7 +124,10 @@ class Category extends Model
 
     public function delete(): bool
     {
-        return $this->deleteSubtree(0, true);
+        $result = $this->deleteSubtree(0, true);
+        // 整棵子树已物理删除，请求级缓存必须失效，否则同请求内的后续读取会拿到已删对象。
+        self::$byIdCache = [];
+        return $result;
     }
 
     /**

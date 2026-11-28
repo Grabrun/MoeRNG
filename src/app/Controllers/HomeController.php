@@ -49,10 +49,23 @@ class HomeController extends Controller
         $data['totalCategories'] = 0;
         $data['availability'] = null;
         try {
-            $data['totalImages'] = Image::count("status = 'active'");
-            $data['totalCategories'] = Category::count();
+            // 首页只用于展示，60s 陈旧可接受；否则每次访问都要对大表做一次 COUNT。
+            $data['totalImages'] = \App\Core\Cache::remember(
+                'count.images.active',
+                60,
+                static fn() => Image::count("status = 'active'")
+            );
+            $data['totalCategories'] = \App\Core\Cache::remember(
+                'count.categories',
+                60,
+                static fn() => Category::count()
+            );
             // 近 7 天 API 成功率：4xx 视为可用，5xx 计失败。
-            $data['availability'] = \App\Core\Stats::availability();
+            $data['availability'] = \App\Core\Cache::remember(
+                'stats.availability.7d',
+                300,
+                static fn() => \App\Core\Stats::availability()
+            );
         } catch (\Throwable) {
         }
 

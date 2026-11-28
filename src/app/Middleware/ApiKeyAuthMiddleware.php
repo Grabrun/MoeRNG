@@ -12,6 +12,11 @@ class ApiKeyAuthMiddleware
 {
     public function handle(Request $request, callable $next): mixed
     {
+        // 预检不携带自定义头，必须先于鉴权放行，否则浏览器永远拿不到 CORS 应答。
+        if ($request->method === 'OPTIONS') {
+            return $next($request);
+        }
+
         if (Setting::get('api_key_auth_required', '0') !== '1') {
             return $next($request);
         }
@@ -19,6 +24,8 @@ class ApiKeyAuthMiddleware
         $apiKey = (string) $request->header('x-api-key', '');
         $keyModel = $apiKey !== '' ? ApiKey::findByKey($apiKey) : null;
         if (!$keyModel || ($keyModel->status ?? '') !== 'active') {
+            // 错误响应也要带 CORS 头，否则浏览器把 401 变成不可读的网络错误。
+            \App\Core\Cors::apply();
             $response = new Response();
             $response->json([
                 'error' => 'Unauthorized',

@@ -6,7 +6,7 @@ namespace App\Core;
 class Application
 {
     /** 自迁移版本戳：与 settings.schema_version 一致则跳过迁移；新增迁移必须递增。 */
-    private const SCHEMA_VERSION = '2026-11-28-1';
+    private const SCHEMA_VERSION = '2026-11-29-1';
 
     private static ?self $instance = null;
     private static bool $cliBooted = false;
@@ -40,6 +40,10 @@ class Application
         error_reporting(E_ALL);
         ini_set('display_errors', '0');
         ini_set('log_errors', '1');
+
+        // 全局兜底：未捕获异常必须留下可读响应与日志，而不是 500 空白页。
+        // Response::json()/redirect() 都以 exit 结束，不会走到这里。
+        set_exception_handler([self::class, 'handleUncaught']);
 
         // 必须早于任何 session_start()，否则 HttpOnly/SameSite/Secure 不生效。Session::start() 幂等。
         \App\Core\Session::start();
@@ -194,6 +198,8 @@ class Application
                     'last_login'       => "DATETIME NULL DEFAULT NULL AFTER `status`",
                     'remember_token'   => "VARCHAR(255) NULL DEFAULT NULL AFTER `last_login`",
                     'remember_expires' => "DATETIME NULL DEFAULT NULL AFTER `remember_token`",
+                    // 会话吊销时间：改密/禁用时打点，session.auth_at 早于本列即强制重登。
+                    'session_revoked_at' => "DATETIME NULL DEFAULT NULL AFTER `password`",
                 ],
             ],
             'indexes' => [
@@ -204,6 +210,10 @@ class Application
                     // VARCHAR(512) 在 utf8mb4 下全长索引会超 InnoDB 3072 字节上限。
                     'idx_path'              => "ADD INDEX `idx_path` (`path`(191))",
                     'idx_status_thumb_meta' => "ADD INDEX `idx_status_thumb_meta` (`process_status`, `thumb_meta`)",
+                    // 随机取图的主键区间采样：全局路径 (process_status,id)、分类路径 (process_status,category_id,id)。
+                    // 缺了它们，`id >= 随机值 ORDER BY id LIMIT 1` 会退化为索引全扫。
+                    'idx_pick'              => "ADD INDEX `idx_pick` (`process_status`, `id`)",
+                    'idx_pick_cat'          => "ADD INDEX `idx_pick_cat` (`process_status`, `category_id`, `id`)",
                 ],
             ],
         ];
@@ -539,6 +549,48 @@ class Application
         return $this->router;
     }
 
+    /**
+     * 未捕获异常的唯一出口：记日志 + 给调用方可读的 500。
+     *
+     * 之前没有兜底：display_errors=0 时前台是空白页、后台 AJAX 报
+     * "Unexpected end of JSON input"，排障只能翻 PHP error_log。
+     */
+    public static function handleUncaught(\Throwable $e): void
+    {
+        error_log(
+            '[MoeRNG] Uncaught ' . $e::class . ': ' . $e->getMessage()
+            . ' @ ' . $e->getFile() . ':' . $e->getLine()
+        );
+
+        if (PHP_SAPI === 'cli') {
+            fwrite(STDERR, 'MoeRNG fatal: ' . $e->getMessage() . PHP_EOL);
+            exit(1);
+        }
+
+        $isApi = str_starts_with((string) ($_SERVER['REQUEST_URI'] ?? ''), '/api/')
+            || str_ends_with((string) ($_SERVER['SCRIPT_NAME'] ?? ''), '/api.php');
+
+        if (!headers_sent()) {
+            http_response_code(500);
+            header('Content-Type: ' . ($isApi ? 'application/json; charset=utf-8' : 'text/html; charset=utf-8'));
+            header('Cache-Control: no-store');
+        }
+
+        if ($isApi) {
+            echo json_encode([
+                'success' => false,
+                'error'   => 'Internal Server Error',
+                'message' => '服务器内部错误，请稍后重试。',
+            ], JSON_UNESCAPED_UNICODE);
+            return;
+        }
+
+        // 不用内联 style：CSP 无 unsafe-inline，style 属性会被静默丢弃。
+        echo '<!doctype html><meta charset="utf-8"><title>500 服务器内部错误</title>'
+            . '<h1>服务器内部错误</h1>'
+            . '<p>请求未能完成，请稍后重试。若持续出现，请查看服务器错误日志。</p>';
+    }
+
     public function baseUrl(): string
     {
         // 优先用配置的 base_url；未配置时才从 Host 推导并消毒，防 Host 注入。
@@ -563,7 +615,7 @@ class Application
     }
 
     /** 消毒 Host：去 CRLF/NUL、拆端口、校验 hostname；可疑一律回 localhost。 */
-    private function sanitizeHost(string $host): string
+    public static function sanitizeHost(string $host): string
     {
         $host = str_replace(["\r", "\n", "\0"], '', $host);
         $host = trim($host);
@@ -612,10 +664,43 @@ class Application
             ob_start('ob_gzhandler');
         }
 
-        // 按需自动备份：每请求只做一次文件 mtime 检查，锁文件防并发重复执行。
-        $this->maybeAutoBackup();
+        // 自动备份不占用响应时间：这里只做一次轻量到期判断，真正执行挂到 shutdown，
+        // 并先 fastcgi_finish_request() 把响应发给客户端（全库 dump + 打包动辄数十秒，
+        // 放在请求里必然把某个访客拖到网关超时）。
+        $this->scheduleAutoBackup();
 
         $this->router->dispatch($method, $path);
+    }
+
+    /** 到期才注册 shutdown 备份；真正的抢锁与执行仍在 maybeAutoBackup() 里。 */
+    private function scheduleAutoBackup(): void
+    {
+        if ((string) Config::get('settings.backup_enabled', '0') !== '1') {
+            return;
+        }
+        $hours = match ((string) Config::get('settings.backup_period', 'daily')) {
+            'weekly' => 168,
+            'monthly' => 720,
+            default => 24,
+        };
+        $lockFile = dirname(__DIR__, 2) . '/var/backup-lock';
+        $state = is_file($lockFile)
+            ? (array) json_decode((string) @file_get_contents($lockFile), true)
+            : [];
+        if (time() - (int) ($state['last'] ?? 0) < $hours * 3600) {
+            return;
+        }
+        if ((int) ($state['started'] ?? 0) > 0 && time() - (int) $state['started'] < 3600) {
+            return;
+        }
+
+        register_shutdown_function(function (): void {
+            // 先把响应吐给客户端，再干活；CLI/无 FPM 时退化为响应结束后执行。
+            if (function_exists('fastcgi_finish_request')) {
+                @fastcgi_finish_request();
+            }
+            $this->maybeAutoBackup();
+        });
     }
 
     private function maybeAutoBackup(): void

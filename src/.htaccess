@@ -15,13 +15,25 @@ RewriteEngine On
 # 清单必须与 src/nginx.conf.example:49 保持一致。storage/ 是本地媒体根
 # （LocalDriver DEFAULT_REL_DIR = 'storage/uploads'），漏掉它会让 Apache 部署
 # 下整个图库可被匿名直接下载，/files 的 HMAC 签名形同虚设。
+# cli/ 同样是硬要求：cli/process-queue.php 没有 PHP_SAPI 守卫，Web 可达时
+# 匿名 GET 就会真的跑一批队列（GD 解码 + 云上传）。
 # -----------------------------------------------------------------------------
-RewriteRule ^(config|app|views|releases|backups|var|storage)/ - [F,L]
+RewriteRule ^(config|app|views|releases|backups|var|storage|cli|sdk|tools)/ - [F,L]
 RewriteRule ^\. - [F,L]
 
-<FilesMatch "\.(env|sql|zip|md|log|ini|lock|ya?ml)$">
-    Require all denied
-</FilesMatch>
+# Apache 2.2/2.4 双写：只写 Require all denied 在未加载 mod_authz_core 的 2.2 上
+# 会被当作未知指令，整个 vhost 直接 500。
+<IfModule mod_authz_core.c>
+    <FilesMatch "\.(env|sql|zip|md|log|ini|lock|ya?ml)$">
+        Require all denied
+    </FilesMatch>
+</IfModule>
+<IfModule !mod_authz_core.c>
+    <FilesMatch "\.(env|sql|zip|md|log|ini|lock|ya?ml)$">
+        Order deny,allow
+        Deny from all
+    </FilesMatch>
+</IfModule>
 
 # ⚠️ 不要在 .htaccess 根写 <FilesMatch "\.php$"> Require all denied。
 #

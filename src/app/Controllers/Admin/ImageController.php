@@ -462,6 +462,12 @@ class ImageController extends Controller
         while (!feof($fh)) {
             $chunk = fread($fh, 1048576);
             if ($chunk === false) {
+                // 读失败必须放弃：继续 hash_final 会得到「部分内容」的哈希，
+                // 与任何完整文件都不相等，却会被当成合法指纹写进去重索引。
+                fclose($fh);
+                return null;
+            }
+            if ($chunk === '') {
                 break;
             }
             hash_update($hash, $chunk);
@@ -870,6 +876,18 @@ class ImageController extends Controller
                     . "WHERE `id` IN (" . implode(',', $ids) . ") AND `process_status` = 'pending'"
                 );
                 if ($marked !== count($ids)) {
+                    // 部分认领（另一 worker 抢走了几行）时，本进程已改写的行必须还回 pending。
+                    // 不还原就会卡满 5 分钟复位窗口，表现为「上传后好几分钟不出现」。
+                    if ($marked > 0) {
+                        try {
+                            $pdo->exec(
+                                "UPDATE `images` SET `process_status` = 'pending' "
+                                . "WHERE `process_status` = 'processing' AND `id` IN (" . implode(',', $ids) . ")"
+                            );
+                        } catch (\Throwable) {
+                            // 还原失败也不致命：仍会走 5 分钟复位
+                        }
+                    }
                     // 已被并发方抢先：返回 contended 让前端退避，否则会退化成以 RTT 为间隔的紧循环
                     return [
                         'success' => true,
@@ -919,13 +937,9 @@ class ImageController extends Controller
                         throw new \RuntimeException('临时文件不存在（可能已被清理）');
                     }
 
-                    $profile = StorageProfile::resolve(
-                        $row['storage_profile_id'] !== null ? (int) $row['storage_profile_id'] : null
-                    );
-                    if ($profile === null) {
-                        throw new \RuntimeException('无可用存储实例');
-                    }
-                    $storage = \App\Models\StorageProfile::cachedDriver($profile);
+                    // 严格按记录归属解析实例：缺失/已删除一律抛错并置 failed，
+                    // 绝不静默回落到默认实例 —— 那会把图片传进错误的桶，事后无法归属。
+                    $storage = \App\Models\StorageProfile::driverForImage($row);
 
                     $mime = (string) ($row['mime_type'] ?? '');
 
@@ -1032,7 +1046,11 @@ class ImageController extends Controller
     }
 
     /**
-     * 队列统计的唯一来源：GROUP BY 状态计数 + SUM(CASE) 派生计数。
+     * 队列统计的唯一来源：GROUP BY 状态计数 + 两个派生计数。
+     *
+     * 派生计数必须写成「等值 COUNT」，才能命中 idx_status_thumb_meta(process_status, thumb_meta)；
+     * 原先的 SUM(CASE WHEN ...) 逐行求值，优化器无法收敛范围，等于每批扫两次全表。
+     *
      * @return array{pending:int, processing:int, done:int, failed:int, no_thumb:int, meta_retryable:int, total:int}
      */
     private function queueStatsSnapshot(\PDO $pdo): array
@@ -1046,20 +1064,23 @@ class ImageController extends Controller
             $total += (int) $r['n'];
         }
 
-        $derived = $pdo->query(
-            "SELECT "
-            . "COALESCE(SUM(CASE WHEN `process_status` = 'done' AND (" . \App\Models\Image::thumbMetaPendingSql() . ") THEN 1 ELSE 0 END), 0) AS no_thumb, "
-            . "COALESCE(SUM(CASE WHEN `process_status` = 'done' AND (" . \App\Models\Image::thumbMetaRetryableSql() . ") THEN 1 ELSE 0 END), 0) AS meta_retryable "
-            . "FROM `images`"
-        )->fetch(\PDO::FETCH_ASSOC) ?: [];
+        $noThumb = (int) $pdo->query(
+            "SELECT COUNT(*) FROM `images` WHERE `process_status` = 'done' AND ("
+            . \App\Models\Image::thumbMetaPendingSql() . ")"
+        )->fetchColumn();
+
+        $retryable = (int) $pdo->query(
+            "SELECT COUNT(*) FROM `images` WHERE `process_status` = 'done' AND ("
+            . \App\Models\Image::thumbMetaRetryableSql() . ")"
+        )->fetchColumn();
 
         return [
             'pending'        => $byStatus['pending'] ?? 0,
             'processing'     => $byStatus['processing'] ?? 0,
             'done'           => $byStatus['done'] ?? 0,
             'failed'         => $byStatus['failed'] ?? 0,
-            'no_thumb'       => (int) ($derived['no_thumb'] ?? 0),
-            'meta_retryable' => (int) ($derived['meta_retryable'] ?? 0),
+            'no_thumb'       => $noThumb,
+            'meta_retryable' => $retryable,
             'total'          => $total,
         ];
     }
@@ -1770,6 +1791,9 @@ class ImageController extends Controller
         ]);
     }
 
+    /** 暂存清理的宽限期：刚落盘但还没入库的文件（move_uploaded_file → INSERT 之间）不能删。 */
+    private const STAGING_GRACE_SECONDS = 600;
+
     private function cleanupStagingFiles(\PDO $pdo, int $batch, bool $apply): array
     {
         $root = self::incomingDir();
@@ -1784,6 +1808,14 @@ class ImageController extends Controller
 
         foreach ($files as $abs) {
             $result['scanned']++;
+
+            // 宽限期内的文件一律保留：上传路径先 move 再 INSERT，这个窗口里查不到行是正常的。
+            $mtime = @filemtime($abs);
+            if ($mtime !== false && (time() - (int) $mtime) < self::STAGING_GRACE_SECONDS) {
+                $result['skipped']++;
+                continue;
+            }
+
             $rel = ltrim(str_replace('\\', '/', substr($abs, strlen($root))), '/');
             $lookup->execute([$rel]);
             $status = $lookup->fetchColumn();
@@ -2155,7 +2187,12 @@ class ImageController extends Controller
         $categoryId = $categoryId !== '' ? (int) $categoryId : null;
 
         $files = $_FILES['images'] ?? null;
-        if (!$files || empty($files['tmp_name'][0])) {
+        // 单文件表单（name="images" 而不是 images[]）时 tmp_name 是字符串：
+        // 下面 count($files['tmp_name']) 会抛 TypeError。先规整成数组形态。
+        if (is_array($files) && isset($files['tmp_name']) && !is_array($files['tmp_name'])) {
+            $files = array_map(static fn ($v) => [$v], $files);
+        }
+        if (!is_array($files) || empty($files['tmp_name'][0])) {
             Session::flash('error', '没有收到文件，请重新选择后上传。');
             $this->redirect('/admin/images');
         }
@@ -2409,7 +2446,10 @@ class ImageController extends Controller
 
         $categoryId = $request->input('category_id');
         $image->category_id = $categoryId !== '' && $categoryId !== 'null' ? (int) $categoryId : null;
-        $image->save();
+
+        if (!$image->save()) {
+            $this->fail('图片更新失败，请重试。', 500, self::PAGE);
+        }
 
         $this->ok('图片已更新。', ['id' => (int) $image->id], self::PAGE);
     }
@@ -2437,17 +2477,27 @@ class ImageController extends Controller
         if (!is_array($ids)) {
             $ids = $ids === null || $ids === '' ? [] : [$ids];
         }
-        $ids = array_values(array_filter(array_map('intval', $ids)));
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
 
         if (empty($ids)) {
             $this->fail('未选择任何图片。', 400, self::PAGE);
+        }
+        // 单次请求上限：每张都要删存储对象 + 写审计，放开会让请求无限长。
+        $requested = count($ids);
+        $ids = array_slice($ids, 0, 500);
+        $truncated = $requested > 500;
+
+        // 一次取回整批：原先是逐个 Image::find()，100 张就是 100 次主键查询。
+        $map = [];
+        foreach (Image::whereIn('id', $ids) as $image) {
+            $map[(int) $image->id] = $image;
         }
 
         $deleted = [];
         $failed = [];
         foreach ($ids as $id) {
-            $image = Image::find($id);
-            if (!$image) {
+            $image = $map[$id] ?? null;
+            if ($image === null) {
                 $failed[] = $id;
                 continue;
             }
@@ -2471,6 +2521,9 @@ class ImageController extends Controller
         $message = '已删除 ' . count($deleted) . ' 张图片。';
         if (!empty($failed)) {
             $message .= ' ' . count($failed) . ' 张删除失败。';
+        }
+        if ($truncated) {
+            $message .= ' 单次最多处理 500 张，其余请再次执行。';
         }
 
         $this->ok($message, ['deleted' => $deleted, 'failed' => $failed], self::PAGE);

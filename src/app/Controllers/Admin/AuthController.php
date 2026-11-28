@@ -59,7 +59,11 @@ class AuthController extends Controller
         }
 
         $user = User::findByLogin($login);
-        if (!$user || !$user->verifyPassword($password)) {
+        // 账号不存在也跑一次 bcrypt，拉平两种结果的耗时（防时序枚举）。
+        $passwordOk = $user !== null
+            ? $user->verifyPassword($password)
+            : password_verify($password, self::DUMMY_PASSWORD_HASH);
+        if (!$user || !$passwordOk) {
             RateLimiter::hit($this->loginBucket($ip), $this->loginMaxAttempts(), $this->loginWindow());
             if ($login !== '') {
                 RateLimiter::hit($userBucket, $this->loginMaxAttempts() * 4, $this->loginWindow());
@@ -87,6 +91,8 @@ class AuthController extends Controller
         Session::set('user_id', $user->id);
         Session::set('user_role', $user->role);
         Session::set('user_name', (string) $user->username);
+        // 会话建立时间：改密后据此判定旧会话失效（见 AuthMiddleware）。
+        Session::set('auth_at', time());
         if ($remember) {
             try {
                 $rawToken = $user->makeRememberToken();
@@ -128,6 +134,13 @@ class AuthController extends Controller
     }
 
     private const REMEMBER_COOKIE = 'moerng_remember';
+
+    /**
+     * 用户不存在时用来「空跑」一次 bcrypt 的占位哈希。
+     * 不这么做的话，命中用户会花 ~200ms 校验、未命中立刻返回，响应时间差可直接枚举账号。
+     * 该串结构合法（cost 12），password_verify 会完整计算后返回 false。
+     */
+    private const DUMMY_PASSWORD_HASH = '$2y$12$CwT0Yq1n3sVx8bLpQmZrUu5H7k2mN9pR4sT6vW8xY0zA1bC2dE3fG';
 
     private function setRememberCookie(string $value, int $lifetime = 7 * 86400): void
     {

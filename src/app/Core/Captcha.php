@@ -61,11 +61,33 @@ class Captcha
             imagecolorallocate($img, 170, 60, 55),
             imagecolorallocate($img, 40, 140, 95),
         ];
-        $code = Session::get(self::SESSION_KEY, '');
-        $x = 14;
+        $code = (string) Session::get(self::SESSION_KEY, '');
+        $x = 12;
         for ($i = 0; $i < 5; $i++) {
-            imagestring($img, 5, $x, 12 + random_int(-3, 3), strtoupper($code[$i] ?? '?'), $colors[array_rand($colors)]);
-            $x += 20;
+            // 字号/基线/颜色逐字符随机：单一字号 + 固定基线的 5 个字符极易被模板匹配识别。
+            $font = random_int(4, 5);
+            $y = 8 + random_int(-4, 6);
+            imagestring($img, $font, $x + random_int(-1, 1), $y, strtoupper($code[$i] ?? '?'), $colors[array_rand($colors)]);
+            $x += $font === 5 ? 21 : 17;
+        }
+
+        // 干扰线画在字符之后：压在字形上才能真正破坏 OCR 的连通性。
+        for ($i = 0; $i < 2; $i++) {
+            imageline(
+                $img,
+                random_int(0, (int) (self::WIDTH / 4)), random_int(0, self::HEIGHT),
+                random_int((int) (self::WIDTH / 4 * 3), self::WIDTH), random_int(0, self::HEIGHT),
+                imagecolorallocate($img, random_int(140, 210), random_int(140, 210), random_int(140, 210))
+            );
+        }
+        for ($i = 0; $i < 2; $i++) {
+            imagearc(
+                $img,
+                random_int(0, self::WIDTH), random_int(0, self::HEIGHT),
+                random_int(30, 90), random_int(20, 50),
+                random_int(0, 360), random_int(0, 360),
+                imagecolorallocate($img, random_int(150, 215), random_int(150, 215), random_int(150, 215))
+            );
         }
 
         header('Content-Type: image/png');
@@ -84,6 +106,6 @@ class Captcha
         if ($expected === '') {
             return false;
         }
-        return strtolower(trim((string) $input)) === $expected;
+        return hash_equals($expected, strtolower(trim((string) $input)));
     }
 }

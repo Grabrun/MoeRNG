@@ -19,6 +19,12 @@ $router->group('/api/v1', function ($router) {
     $router->get('/images', [$controller, 'list']);
     $router->get('/categories', [$controller, 'categories']);
     $router->get('/stats', [$controller, 'stats']);
+
+    // CORS 预检：浏览器带 X-API-Key 的跨域请求会先发 OPTIONS。
+    // 缺这条路由时预检直接 404，跨域调用在前端表现为 "Failed to fetch"。
+    foreach (['/random', '/images', '/categories', '/stats'] as $preflightPath) {
+        $router->options($preflightPath, [$controller, 'preflight']);
+    }
 }, [
     \App\Middleware\ApiKeyAuthMiddleware::class,
     \App\Middleware\RateLimitMiddleware::class,
