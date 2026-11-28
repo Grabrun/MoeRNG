@@ -55,12 +55,16 @@ if (document.readyState === 'loading') {
         window.openModal = function (id) {
             var el = document.getElementById(id);
             if (el) el.classList.add('active');
+            document.body.classList.add('modal-open');
         };
     }
     if (!window.closeModal) {
         window.closeModal = function (id) {
             var el = document.getElementById(id);
             if (el) el.classList.remove('active');
+            if (!document.querySelector('.modal-overlay.active')) {
+                document.body.classList.remove('modal-open');
+            }
         };
     }
 

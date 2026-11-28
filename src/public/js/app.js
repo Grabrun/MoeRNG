@@ -19,16 +19,7 @@ function createToastContainer() {
     return container;
 }
 
-window.openModal = function(id) {
-    document.getElementById(id).classList.add('active');
-    document.body.classList.add('modal-open');
-};
-window.closeModal = function(id) {
-    document.getElementById(id).classList.remove('active');
-    if (!document.querySelector('.modal-overlay.active')) {
-        document.body.classList.remove('modal-open');
-    }
-};
+// openModal / closeModal 由 helpers.js 提供（先加载），此处不再重复定义
 
 document.addEventListener('click', function(e) {
     if (e.target.classList.contains('modal-overlay')) {
@@ -1039,22 +1030,23 @@ function initStorageToggle() {
 }
 
 function initCopyButtons() {
-    document.querySelectorAll('.copy-btn').forEach(btn => {
-        btn.addEventListener('click', async function() {
-            let text = '';
-            if (this.dataset.copyText !== undefined) {
-                text = this.dataset.copyText;
-            } else if (this.dataset.copy) {
-                const target = document.getElementById(this.dataset.copy);
-                if (target) text = target.textContent;
-            }
-            if (!text) return;
-            const ok = await copyText(text.trim());
-            const orig = this.innerHTML;
-            this.innerHTML = UX_ICON.check + (ok ? ' 已复制' : ' 复制失败');
-            this.classList.toggle('copied', ok);
-            setTimeout(() => { this.innerHTML = orig; this.classList.remove('copied'); }, 2000);
-        });
+    // 与 front.js 同一实现：document 委托，动态插入的 .copy-btn 无需重新绑定
+    document.addEventListener('click', async function (e) {
+        const btn = e.target && e.target.closest ? e.target.closest('.copy-btn') : null;
+        if (!btn) return;
+        let text = '';
+        if (btn.dataset.copyText !== undefined) {
+            text = btn.dataset.copyText;
+        } else if (btn.dataset.copy) {
+            const target = document.getElementById(btn.dataset.copy);
+            if (target) text = target.textContent;
+        }
+        if (!text) return;
+        const ok = await copyText(text.trim());
+        const orig = btn.innerHTML;
+        btn.innerHTML = UX_ICON.check + (ok ? ' 已复制' : ' 复制失败');
+        btn.classList.toggle('copied', ok);
+        setTimeout(() => { btn.innerHTML = orig; btn.classList.remove('copied'); }, 2000);
     });
 }
 
@@ -1938,7 +1930,6 @@ document.addEventListener('DOMContentLoaded', function() {
     initDeleteButtons();
     initLightbox();
     initReveal();
-    initRandomDemo();
     initSidebarDrawer();
     initGlobalKeys();
     initStatCount();
@@ -2065,123 +2056,6 @@ function initReveal() {
         });
     }, { threshold: 0.08, rootMargin: '0px 0px -40px 0px' });
     els.forEach(el => io.observe(el));
-}
-
-function initRandomDemo() {
-    const demo = document.querySelector('.random-demo');
-    if (!demo) return;
-
-    const btn = document.getElementById('rd-run');
-    const imgBox = document.getElementById('rd-image');
-    const urlEl = document.getElementById('rd-url');
-    const catSel = document.getElementById('rd-category');
-    const loading = document.getElementById('rd-loading');
-    const placeholder = document.getElementById('rd-placeholder');
-    const metaEl = document.getElementById('rd-meta');
-    const zoomBtn = document.getElementById('rd-zoom');
-    const dlBtn = document.getElementById('rd-download');
-    const lb = document.getElementById('rd-lightbox');
-    const lbImg = document.getElementById('rd-lb-img');
-    const lbClose = document.getElementById('rd-lb-close');
-
-    let currentUrl = '';
-    let currentName = '';
-    let currentLbUrl = '';
-
-    function showImage(url, category, thumbs) {
-        const t = thumbs || {};
-        currentLbUrl = t.lg || url;
-        currentUrl = url;
-        currentName = (category ? category + '-' : '') + 'random.' + (url.split('.').pop() || 'jpg');
-        imgBox.removeAttribute('srcset');
-        imgBox.src = t.md || url;
-        imgBox.alt = category ? '随机图片：' + category : '随机图片';
-        imgBox.classList.remove('hidden');
-        if (placeholder) placeholder.style.display = 'none';
-        if (urlEl) urlEl.textContent = url;
-        if (zoomBtn) zoomBtn.classList.remove('hidden');
-        if (dlBtn) dlBtn.classList.remove('hidden');
-        // 含 query 即视为临时签名链接（COS/OSS 用 q-sign-*，本地 /files 用 p=）
-        const isSigned = url.includes('?') || url.includes('&');
-        if (metaEl) {
-            metaEl.textContent = (isSigned ? '临时签名链接' : '永久链接') + (category ? ' · 分类：' + category : '');
-            metaEl.classList.remove('hidden');
-        }
-        const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-        if (!reduceMotion) {
-            const stage = imgBox.closest('.rd-preview');
-            if (stage) {
-                stage.classList.remove('gacha-flash');
-                void stage.offsetWidth; // restart animation
-                stage.classList.add('gacha-flash');
-                setTimeout(() => stage.classList.remove('gacha-flash'), 700);
-            }
-            imgBox.classList.remove('gacha-pop');
-            void imgBox.offsetWidth;
-            imgBox.classList.add('gacha-pop');
-            setTimeout(() => imgBox.classList.remove('gacha-pop'), 450);
-        }
-    }
-
-    function openLightbox() {
-        if (!currentUrl) return;
-        if (lbImg) { lbImg.removeAttribute('srcset'); lbImg.src = currentLbUrl || currentUrl; }
-        if (lb) lb.classList.remove('hidden');
-        document.body.style.overflow = 'hidden';
-    }
-    if (imgBox) {
-        imgBox.addEventListener('click', openLightbox);
-    }
-    if (zoomBtn) {
-        zoomBtn.addEventListener('click', openLightbox);
-    }
-    if (lbClose && lb) {
-        lbClose.addEventListener('click', closeLb);
-        lb.addEventListener('click', (e) => { if (e.target === lb) closeLb(); });
-    }
-    function closeLb() {
-        if (lb) lb.classList.add('hidden');
-        document.body.style.overflow = '';
-    }
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && lb && !lb.classList.contains('hidden')) closeLb(); });
-
-    if (dlBtn) {
-        dlBtn.addEventListener('click', () => {
-            if (!currentUrl) return;
-            const a = document.createElement('a');
-            a.href = currentUrl; a.download = currentName; a.rel = 'noopener';
-            document.body.appendChild(a); a.click(); a.remove();
-        });
-    }
-
-    btn?.addEventListener('click', async function() {
-        btn.disabled = true;
-        if (loading) loading.classList.remove('hidden');
-        imgBox.style.opacity = '0.2';
-        if (urlEl) urlEl.textContent = '加载中…';
-
-        const params = new URLSearchParams({ type: 'json' });
-        if (catSel && catSel.value) params.set('category', catSel.value);
-
-        try {
-            const resp = await fetch('/api/v1/random?' + params.toString(), { cache: 'no-store' });
-            const data = await parseJsonResponse(resp);
-            if (!data.success || !data.data || !data.data.url) throw new Error(data.message || '请求失败');
-            showImage(data.data.url, data.data.category || '', data.data.thumbs || null);
-        } catch (e) {
-            imgBox.style.opacity = '1';
-            imgBox.src = '';
-            imgBox.classList.add('hidden');
-            if (placeholder) placeholder.style.display = '';
-            if (urlEl) urlEl.textContent = '加载失败：' + e.message;
-            showToast('随机图片加载失败', 'error');
-        } finally {
-            btn.disabled = false;
-            if (loading) loading.classList.add('hidden');
-            imgBox.style.opacity = '1';
-        }
-    });
-
 }
 
 function initSidebarDrawer() {

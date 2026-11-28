@@ -775,6 +775,8 @@ pre code { background: none; color: var(--text); padding: 0; }
 .image-item .quick-actions {
     position: absolute; top: 8px; right: 8px; z-index: 3;
     display: flex; gap: 8px; opacity: 0; transition: opacity var(--transition);
+    /* 与仪表盘的 .quick-actions 网格同名不同义：清掉从那边继承的网格属性 */
+    margin-bottom: 0; grid-template-columns: none;
 }
 .image-item:hover .quick-actions { opacity: 1; }
 .image-item .quick-actions button {
@@ -1039,7 +1041,11 @@ body.modal-open { overflow: hidden; }
         .page-header { margin-bottom: 32px; }
         .page-header h1 { font-size: 1.5rem; }
         .page-header p { color: var(--text-secondary); font-size: 0.9rem; }
-        #batch-bar { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--bg-card); border: 1px solid var(--primary); border-radius: var(--radius); padding: 12px 24px; display: flex; align-items: center; gap: 16px; z-index: 500; box-shadow: var(--shadow); }
+        #batch-bar { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 24px); background: var(--bg-card); border: 1px solid var(--primary); border-radius: var(--radius); padding: 12px 24px; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 16px; z-index: 500; box-shadow: var(--shadow); }
+        /* 九件控件在窄屏必须换行，否则 fixed 居中会把两端按钮推到屏幕外 */
+        @media (max-width: 639px) {
+            #batch-bar { width: calc(100vw - 16px); gap: 8px; padding: 10px 12px; bottom: 12px; }
+        }
 
 
 .install-container { max-width: 640px; margin: 40px auto; padding: 0 24px; } .install-header { text-align: center; margin-bottom: 40px; } .install-header h1 { color: var(--primary); font-size: 2.2rem; }
