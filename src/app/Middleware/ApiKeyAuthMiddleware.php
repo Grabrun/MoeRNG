@@ -34,6 +34,8 @@ class ApiKeyAuthMiddleware
             return null;
         }
 
+        // 把已验证的 Key 传给后续中间件（限流按 key 分桶时会用到），避免同一请求查两次。
+        $request->apiKey = $keyModel;
         return $next($request);
     }
 }

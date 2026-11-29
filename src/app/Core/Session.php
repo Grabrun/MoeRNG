@@ -47,12 +47,6 @@ class Session
         $_SESSION[$key] = $value;
     }
 
-    public static function has(string $key): bool
-    {
-        self::start();
-        return isset($_SESSION[$key]);
-    }
-
     public static function remove(string $key): void
     {
         self::start();

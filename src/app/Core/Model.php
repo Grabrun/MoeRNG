@@ -192,14 +192,9 @@ abstract class Model
         return $orderBy;
     }
 
-    // WHERE 只由内部拼装；这里拒绝注释符、语句分隔符与反引号——注入载荷所需的字符。
-    private static function assertWhereFragment(string $where): string
-    {
-        if (preg_match('/[;`]|--|\/\*|\*\//', $where)) {
-            throw new \InvalidArgumentException('Suspicious WHERE fragment rejected');
-        }
-        return $where;
-    }
+    // WHERE 只由内部拼装：$where 是代码内字面量，**禁止**拼入请求参数。
+    // 外部值一律走 $params 占位符。原先此处还有一个拒绝 `;`/`--` 的黑名单，
+    // 既挡不住 `UNION SELECT` 又会误伤合法值，属制造安全假象，已移除。
 
     public static function all(string $orderBy = ''): array
     {
@@ -256,9 +251,12 @@ abstract class Model
         return array_map(fn($row) => static::hydrate($row), $stmt->fetchAll(PDO::FETCH_ASSOC));
     }
 
+    /**
+     * @param string       $where 代码内写死的条件片段；外部值必须走 $params，不得拼进来
+     * @param list<mixed>  $params
+     */
     public static function count(string $where = '', array $params = []): int
     {
-        $where = self::assertWhereFragment($where);
         $sql = "SELECT COUNT(*) FROM `" . static::$table . "`";
         if ($where) $sql .= " WHERE {$where}";
         $stmt = Database::getInstance()->prepare($sql);
@@ -272,7 +270,6 @@ abstract class Model
         $page = max(1, (int) $page);
         $perPage = max(1, (int) $perPage);
         $orderBy = self::assertOrderBy($orderBy);
-        $where = self::assertWhereFragment($where);
         $total = static::count($where, $params);
         $offset = ($page - 1) * $perPage;
         $sql = "SELECT * FROM `" . static::$table . "`";

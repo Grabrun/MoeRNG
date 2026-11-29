@@ -63,9 +63,14 @@ console.log('═══ 1. 跨页全选 / 备份 / 安装 / 权限 ═══');
   ok('安装的本地路径拒绝绝对路径与 .. 段',
      /in_array\('\.\.', explode\('\/', \$normalized\), true\)/.test(INSTALL)
      && /str_starts_with\(\$normalized, '\/'\)/.test(INSTALL));
+  // 2026-11-29: 权限改为「admin 组统一守卫 + editor 白名单」，不再逐条内联中间件。
+  const adminMw = read('src/app/Middleware/RequireAdminMiddleware.php');
+  const allowBlock = adminMw.slice(adminMw.indexOf('EDITOR_ALLOWED'), adminMw.indexOf('];', adminMw.indexOf('EDITOR_ALLOWED')));
+  const groupGuarded = /\}, \[[\s\S]{0,200}?RequireAdminMiddleware::class/.test(ADMIN_ROUTES);
+  ok('admin 组在 group 层统一挂 RequireAdmin（默认拒绝）', groupGuarded);
   for (const p of ['/settings/cache-clear', '/settings/backup', '/settings/backup-delete', '/settings/test-mail']) {
-    const re = new RegExp("\\$router->post\\('" + p.replace(/[/-]/g, m => '\\' + m) + "'[^\\n]*RequireAdminMiddleware");
-    ok('破坏性路由 ' + p + ' 挂了 RequireAdmin', re.test(ADMIN_ROUTES));
+    ok('破坏性路由 ' + p + ' 要求 admin（不在 editor 白名单）',
+       groupGuarded && !allowBlock.includes("'/admin" + p + "'"));
   }
 }
 

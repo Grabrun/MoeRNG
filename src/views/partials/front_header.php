@@ -16,7 +16,7 @@ $siteBase = rtrim((string) (\App\Core\Application::getInstance()?->baseUrl() ?? 
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="csrf-token" content="<?= $csrf_token ?>">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="csrf-token" content="<?= h($csrf_token) ?>">
     <title><?= h($fullTitle) ?></title>
     <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32.png?v=<?= ASSET_VER ?>">
     <link rel="icon" type="image/x-icon" href="/favicon.ico?v=<?= ASSET_VER ?>">
@@ -29,7 +29,7 @@ $siteBase = rtrim((string) (\App\Core\Application::getInstance()?->baseUrl() ?? 
     <meta property="og:locale" content="zh_CN">
     <meta name="twitter:card" content="summary_large_image">
     <meta name="twitter:title" content="<?= h($fullTitle) ?>">
-    <meta property="og:image" content="/assets/og-image.png">
+    <meta property="og:image" content="<?= h($siteBase . '/assets/og-image.png') ?>">
     <?php if (($activePage ?? '') === 'home'): ?>
     <script type="application/ld+json">
     {

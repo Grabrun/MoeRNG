@@ -5,7 +5,16 @@ namespace App\Storage;
 
 use App\Core\Config;
 
-/** COS/OSS/AWS/OBS/又拍云/七牛的分发入口，每家都委派给官方 SDK。 */
+/**
+ * 云存储分发器（类名是历史遗留，**不是** S3 协议实现）。
+ *
+ * 职责：按 profile 的 provider 把 upload/delete/url/exists 委派给对应官方 SDK 驱动
+ * （COS / OSS / AWS / OBS / 又拍云 / 七牛）；自身另外提供 provider 元数据
+ * （providerList）、endpoint 安全提示（endpointSafetyWarnings）与 URL 探活
+ * （isPubliclyReadable / sizeUrl / downloadUrl）。
+ *
+ * 真正的 S3 协议实现在 AwsSdkDriver。改这里的签名逻辑前先确认改的是哪一层。
+ */
 class S3Driver implements StorageInterface
 {
     private string $provider;     // aws|obs|oss|cos|upyun|qiniu

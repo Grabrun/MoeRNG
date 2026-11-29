@@ -295,10 +295,13 @@ console.log('── 8. 空响应/非 JSON 响应的可读化（生产：Unexpect
   const resp = read('src/app/Core/Response.php');
   ok('Response::json 加 JSON_INVALID_UTF8_SUBSTITUTE（非法 UTF-8 不再整体失败）',
      /\$flags \|= JSON_INVALID_UTF8_SUBSTITUTE;/.test(resp));
-  ok('json_encode 失败时输出合法降级 JSON（而非空 body）',
-     /if \(\$body === false\)/.test(resp) && /json_encode_failed/.test(resp));
-  ok('降级 JSON 也带 SUBSTITUTE 兜底', /JSON_INVALID_UTF8_SUBSTITUTE\)/.test(resp));
-  ok('仍有最小合法 JSON 兜底字符串', /response encoding failed/.test(resp));
+  // 2026-11-29 复核：原来的三级兜底（substitute → 带错误原因的 JSON → 死字符串）过重，
+  // 且把 json_last_error_msg() 回给客户端属信息外泄。改为固定文案 + 只记日志。
+  ok('json_encode 失败时仍输出合法 JSON（而非空 body）',
+     /if \(\$body === false\)/.test(resp) && /Internal Server Error/.test(resp));
+  ok('失败原因只进 error_log，不回显给客户端',
+     /error_log\('\[MoeRNG\] json_encode 失败：' \. json_last_error_msg\(\)\)/.test(resp)
+     && !/json_encode_failed/.test(resp));
 
   const ctrl2 = read('src/app/Controllers/Admin/ImageController.php');
   ok('新增 jsonFatalGuard', /private function jsonFatalGuard\(string \$label\): void/.test(ctrl2));

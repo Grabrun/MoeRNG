@@ -30,8 +30,12 @@ ok(/UNIQUE KEY `?uq_ident_window`? \(`?identifier`?, `?window_key`?\)/.test(app)
   'MR-09: Application DDL 缺 UNIQUE KEY uq_ident_window');
 ok(!app.includes('INDEX idx_identifier_window') && !rlm.includes('idx_identifier_window'),
   'MR-09: 旧普通索引 idx_identifier_window 仍在运行时 DDL 中（应被唯一键取代）');
-ok(rlm.includes('Application::ensureRateLimitTable'),
-  'MR-09: 中间件未复用 Application::ensureRateLimitTable（DDL 会两处漂移）');
+// 2026-11-29 复核：每请求探测表是否存在属重复防御（migrateSchema 已建表），
+// 改为「保存限流设置时建一次」——既保留自愈，又不在热路径上跑 DDL 探测。
+ok(!rlm.includes('ensureRateLimitTable'),
+  'MR-09: 限流中间件不应每请求探测/建表');
+ok(/ensureRateLimitTable/.test(fs.readFileSync(path.join(ROOT, 'src/app/Controllers/Admin/SettingController.php'), 'utf8')),
+  'MR-09: 开启限流时由 SettingController 补建表（自愈能力保留）');
 
 // MR-09: 原子 upsert 文本落地
 ok(rlm.includes('ON DUPLICATE KEY UPDATE request_count = request_count + 1'),
@@ -45,11 +49,12 @@ ok(!/if \(\$row\)\s*\{/.test(rlm),
 ok(rlm.includes('if ($afterCount > $maxRequests)'),
   'MR-09: 429 判定未改为 afterCount > maxRequests');
 
-// MR-32: 表存在性静态缓存
-ok(rlm.includes('private static bool $rateLimitTableReady'),
-  'MR-32: 缺静态缓存 $rateLimitTableReady');
-ok(/if \(self::\$rateLimitTableReady\)\s*\{\s*return;/.test(rlm),
-  'MR-32: ensureRateLimitTable 未在 ready 时短路 return');
+// MR-32 原意：避免每请求重复探测表结构。
+// 2026-11-29 起中间件完全不探测（建表移到「保存限流设置时」），因此断言旧缓存与旧方法都已移除。
+ok(!rlm.includes('$rateLimitTableReady'),
+  'MR-32: 旧的每请求探测缓存应随探测逻辑一并移除');
+ok(!/function ensureRateLimitTable/.test(rlm),
+  'MR-32: 中间件不应再自带建表方法');
 
 // MR-10: hit() 全程 LOCK_EX
 ok(/function hit[\s\S]*?flock\(\$fh, LOCK_EX\)/.test(rl),
@@ -181,23 +186,13 @@ ok(baseUrl('https://cdn.moerng.example.com', 'evil.com', false) === 'https://cdn
 ok(baseUrl('', 'evil.com', false) === 'http://evil.com',
   'MR-31: 未配置时回退 sanitize 请求 host');
 
-// --- MR-32: 表存在性静态缓存 ---
-function probeCacheScenario() {
-  let ready = false, probes = 0;
-  function ensureTable() {
-    if (ready) return;
-    probes++; // SELECT 1 FROM rate_limits
-    // 建表成功
-    ready = true;
-  }
-  for (let i = 0; i < 5; i++) ensureTable();
-  return probes;
-}
-ok(probeCacheScenario() === 1, 'MR-32: 5 次请求应只探测 1 次，实际=' + probeCacheScenario());
+// --- MR-32: 表存在性探测 ---
+// 原实现用「静态缓存 + 每请求 SELECT 1」把探测降到每进程一次；2026-11-29 起
+// 中间件完全不再探测（建表移到保存限流设置时），对应的模拟场景一并删除。
 
 console.log('[OK] P2 限流并发批断言全部通过（共 ' + asserts + ' 条）');
 console.log('  MR-09: 旧模型并发 N=100 产生 100 重复行/fetch 只读 count=1 → 限流失效；');
 console.log('          新 upsert 模型 limit=60 → 放行 60 / 429 5，无丢失更新');
 console.log('  MR-10: 旧无锁 10 并发→count=1（丢失更新）；新全程 LOCK_EX→count=10');
 console.log('  MR-31: CRLF/空格/空 host 回退 localhost；已配置 base_url 优先于请求 Host');
-console.log('  MR-32: 表存在性静态缓存，5 请求仅 1 次探测');
+console.log('  MR-32: 中间件不再探测建表，改由保存限流设置时补建（自愈保留）');

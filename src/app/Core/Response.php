@@ -16,16 +16,13 @@ class Response
             header("{$k}: {$v}");
         }
 
-        // json_encode 失败会输出空响应体，故加 JSON_INVALID_UTF8_SUBSTITUTE；仍失败则降级为合法 JSON 并带错误原因。
+        // json_encode 失败会输出空响应体，故加 JSON_INVALID_UTF8_SUBSTITUTE；仍失败则给固定文案，
+        // 不把 json_last_error_msg() 回给客户端（内部数据结构细节不该外泄），详情只进日志。
         $flags |= JSON_INVALID_UTF8_SUBSTITUTE;
         $body = json_encode($data, $flags);
         if ($body === false) {
-            $fallback = json_encode([
-                'success' => false,
-                'error'   => 'JSON 编码失败：' . json_last_error_msg() . '（返回数据含无法编码的内容）',
-                'json_encode_failed' => true,
-            ], JSON_INVALID_UTF8_SUBSTITUTE);
-            echo $fallback !== false ? $fallback : '{"success":false,"error":"response encoding failed"}';
+            error_log('[MoeRNG] json_encode 失败：' . json_last_error_msg());
+            echo '{"success":false,"error":"Internal Server Error"}';
             exit;
         }
         echo $body;

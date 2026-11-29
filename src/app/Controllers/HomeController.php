@@ -50,10 +50,11 @@ class HomeController extends Controller
         $data['availability'] = null;
         try {
             // 首页只用于展示，60s 陈旧可接受；否则每次访问都要对大表做一次 COUNT。
+            // 口径与 /stats、/images、/random 一致（只算已完成处理的），否则首页数字会大于 API。
             $data['totalImages'] = \App\Core\Cache::remember(
-                'count.images.active',
+                'count.images.done',
                 60,
-                static fn() => Image::count("status = 'active'")
+                static fn() => Image::count("status = 'active' AND process_status = 'done'")
             );
             $data['totalCategories'] = \App\Core\Cache::remember(
                 'count.categories',

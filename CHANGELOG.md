@@ -9,6 +9,68 @@
 
 ## [未发布]
 
+### 简化 · 过度开发/过度防御复核（2026-11-29 第二轮）
+
+对 `docs/audit/2026-11-29-overengineering-audit.md`（30 条）及复核结论
+（`-review.md`：5 条撤回 / 11 条修正 / 14 条成立）落地。只做删除、内联、复用，未引入新机制。
+
+**性能（去掉无收益成本）**
+
+- `Setting::get()` 的 DB 回退只对「数据库里没有的 key」生效，而这类 key 在默认安装下有 20+ 个
+  —— 每个 API 请求为此白跑 4 次 SELECT（gzip_level / api_key_auth_required /
+  api_rate_limit_enabled / cors_origins）。新增「已全量加载」标志，缺失即真缺失，直接返回默认值。
+- CSP 的 CDN 域名列表原为每请求查 `storage_profiles` + 逐字段解密凭据 + 生成预签名 URL。
+  改为 `Cache::remember('csp.hosts', 300)`，由 `StorageProfile::save()` 主动失效；
+  API 入口（返回 JSON，CSP 不生效）跳过该步骤。
+- `convertOriginals()` 在循环体内调 `driver()`：批量转换 N 张图 = N 次凭据解密 + N 次 SDK
+  client 构造。改用 `cachedDriver()`。
+- 队列统计由「GROUP BY + 2 条等值 COUNT」合并回单条聚合：3 条查询只增加 RTT；而
+  `idx_status_thumb_meta` 覆盖 `(process_status, thumb_meta)`，单条即可 index-only scan。
+
+**安全**
+
+- 用户名维度的登录锁定不校验账号是否存在：任何人向 `login=admin` 输错 20 次即可把管理员
+  锁在门外 15 分钟。IP 桶保留硬锁（单点爆破仍被挡），用户名桶改为**软锁定**（超阈值给本次
+  请求加 500ms 延迟，不拒绝）——既不锁死管理员，也不引入「账号是否存在」的枚举侧信道。
+
+**权限**
+
+- `admin.php` 原有 29 处逐条内联 `RequireAdminMiddleware`，漏写即提权（2026-10 已漏过两个
+  backfill 端点）。改为 group 层统一挂载 + `EDITOR_ALLOWED` 精确白名单，**默认拒绝**；
+  新增路由忘加白名单只会更严格。脚本比对：改造前后 editor 可达路径完全一致（22 条）。
+
+**一致性**
+
+- 首页「图片总数」与 `/stats` 口径不一致（首页含 pending/processing）。统一为
+  `process_status = 'done'` 并复用同一 cache key。**可见变化：首页数字会变小**。
+- `hasThumbMetaColumn()` 原为每请求一次 `SHOW COLUMNS`（静态缓存只在常驻 worker 有效）。
+  改为读 `settings.has_thumb_meta`（迁移成功时写入），仅老库首次升级探测一次。
+  **保留 JSON 表达式降级**：删掉会让「生成列没加上」从「查询变慢」升级为
+  「队列 / 后台 Unknown column 500」，违反「覆盖部署到未迁移库」的约束。
+- 限流建表从「中间件每请求探测」移到「保存限流设置时执行」：自愈能力保留，热路径不再碰 DDL。
+- 备份周期判断从响应路径移到 shutdown：原实现 dispatch 前读一次 lockFile、shutdown 里再读一次。
+
+**清理**
+
+- 删 `Model::assertWhereFragment()`：黑名单既不挡 `UNION SELECT`，又误伤含 `--` 的合法值，
+  属安全假象；`count()/paginate()` 的 docblock 改为明确「$where 只接受代码内字面量」。
+- 删 `Session::has()`（全仓零调用）。`Cache::forget()` **保留**——它是 CSP host 缓存的失效手段。
+- `CspNonce` 由「session 存储 + 两套幂等」收敛为静态属性：nonce 只需同一响应内一致，
+  入 session 反而让它跨请求存活。
+- `$logOnly` 硬编码索引名单改为 `idx_` 前缀判断（新增性能索引不会再漏进白名单）。
+- `Router::invoke()` 删 `is_object` 分支（路由一律以 `[类名, 方法名]` 注册）。
+- `Response::json` 的 json_encode 兜底改为固定文案，失败原因只进 `error_log`，不回显给客户端。
+- `Request::resolveIp()` 内联；`wantsJson()` 与 `Controller::isAjax()` 判定对齐并互指注释；
+  `AuthController` 改调 `Session::regenerate()`；`S3Driver` 补类头注释（**不重命名**，避免
+  git blame 断裂）；两套限流与 `RateLimiter` 哨兵各补「为什么不合并 / 为什么用哨兵」的说明。
+
+**测试**
+
+- 6 套契约测试同步到新实现：MR-02 重写为「default-deny + 白名单」校验（含「白名单不得指向
+  不存在的路由」）；MR-01 断言 CspNonce 不依赖 Session；MR-32 反转为「中间件不探测建表」；
+  队列统计 / 首页计数 / json 兜底 / 权限相关断言按新行为更新。
+- 结果：契约测试 28/28；AST 2920/2920；未定义变量 0；跨文件引用 0 提示；依赖台账一致。
+
 ### 加固 · 深度审计全量修复（2026-11-29）
 
 对 `docs/audit/2026-11-29-deep-audit.md` 的 31 项发现做全量修复，无对外契约变更。

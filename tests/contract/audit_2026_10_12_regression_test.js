@@ -86,8 +86,8 @@ ok('限流标识仅对已验证 active 的 key 按 key 计桶（S-1 限流绕过
 
 // A5: 存量库必须能补上 rate_limits 唯一键，否则 upsert 退化为纯 INSERT。
 ok('存量库补唯一键的迁移路径存在（S-1 限流失效）',
-   /ensureRateLimitTable/.test(app) && /ADD UNIQUE KEY `uq_ident_window`/.test(app)
-   && /Application::ensureRateLimitTable/.test(rateLimit));
+   /function ensureRateLimitTable/.test(app) && /ADD UNIQUE KEY `uq_ident_window`/.test(app)
+   && /ensureRateLimitTable/.test(read('src/app/Controllers/Admin/SettingController.php')));
 ok('补键前先去重（否则 ADD UNIQUE 在有重复行的库上失败）',
    /DELETE t1 FROM `rate_limits` t1/.test(app));
 ok('补键失败不抛异常（返回错误串，限流退化但不 500）',
@@ -313,8 +313,11 @@ ok('收敛前先把落在死值上的行归位为 active（绝不丢数据）',
 // 死代码清理。
 ok('死中间件 ApiAuthMiddleware 已删除',
    !fs.existsSync('src/app/Middleware/ApiAuthMiddleware.php'));
-ok('CspNonce 只剩 4 个方法（htmlMeta/requireNonce 已删）',
-   (read('src/app/Core/CspNonce.php').match(/public static function/g) || []).length === 4);
+// 2026-11-29: nonce 只在「同一请求内」需要一致，改用静态属性；
+// 入 session 会让它跨请求存活，削弱每响应唯一性。
+ok('CspNonce 只保留 token/attr 两个方法（不再读写 session）',
+   (read('src/app/Core/CspNonce.php').match(/public static function/g) || []).length === 2
+   && !/Session::/.test(read('src/app/Core/CspNonce.php')));
 ok('Config::save / Model::query / Model::execute 已删除',
    !/function save\(string \$file/.test(read('src/app/Core/Config.php'))
    && !/public static function query\(/.test(read('src/app/Core/Model.php'))
@@ -356,16 +359,19 @@ console.log('── H. 图片处理性能优化（2026-11-04 全量修复） ─
      && !/limit - memory_get_usage\(true\)/.test(imgCtl));
 }
 
-// H-2 COUNT 合并：8 条 → 3 条（含开头的 LIMIT 1 探测）。
+// H-2 COUNT 合并：8 条 → 1 条聚合。
+// 2026-11-29: 上一轮拆成「GROUP BY + 两条等值 COUNT」，3 次 RTT 并无实测收益；
+// 改回单条 SUM(CASE) —— 整个查询只读 (process_status, thumb_meta)，走
+// idx_status_thumb_meta 覆盖索引，无需回表。
 {
-  ok('状态计数合并为一条 GROUP BY（不再是逐状态 COUNT）',
-     /GROUP BY `process_status`/.test(imgCtl)
-     && !/COUNT\(\*\) FROM `images` WHERE process_status = 'processing'/.test(imgCtl));
-  // 2026-11-29: SUM(CASE) 逐行求值用不上 (process_status, thumb_meta) 索引，
-  // 每批两次全表扫描 → 改为两条等值 COUNT。
-  ok('两个派生计数改为可命中索引的等值 COUNT（不再 SUM(CASE) 全表扫描）',
-     /COUNT\(\*\) FROM `images` WHERE `process_status` = 'done' AND \(/.test(imgCtl)
-     && !/SUM\(CASE WHEN `process_status` = 'done'/.test(imgCtl));
+  ok('队列统计收敛为单条聚合查询（1 次扫描、1 次 RTT）',
+     /SELECT COUNT\(\*\) AS total/.test(imgCtl)
+     && /AS no_thumb/.test(imgCtl)
+     && /AS meta_retryable/.test(imgCtl)
+     && !/GROUP BY `process_status`/.test(imgCtl));
+  ok('派生计数仍用生成列裸名拼接（索引可用，不退回 JSON_EXTRACT）',
+     /Image::thumbMetaPendingSql\(\)/.test(imgCtl)
+     && /Image::thumbMetaRetryableSql\(\)/.test(imgCtl));
   ok('开头只做「有没有 pending」探测（LIMIT 1，不做全表计数）',
      /SELECT 1 FROM `images` WHERE process_status = 'pending' LIMIT 1/.test(imgCtl));
 }

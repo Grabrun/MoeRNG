@@ -46,7 +46,13 @@ const gb = body(MODEL, 'public static function galleryBatch(');
 ok('galleryBatch 存在', gb !== '');
 ok('每栏默认 6 张', /int \$perSide = 6/.test(MODEL));
 ok('先取 4 倍池子再分组（不是两次独立随机）', /perSide \* 4/.test(gb) && /sideOf\(\$img\)/.test(gb));
-ok('任一侧不足时定向补抽', /\['pc', 'pe'\] as \$side/.test(gb) && /randomBatch\(\$categoryId, \$perSide, \$side\)/.test(gb));
+// pc 侧不能用 orientationSql('pc')：它排除 height=0 的历史行，而 sideOf() 把这些行归 pc。
+// 补抽必须与首轮分组同口径，否则老图永远补不进图库。
+ok('任一侧不足时补抽：pe 定向查、pc 走无方向 + sideOf 过滤',
+   /\['pc', 'pe'\] as \$side/.test(gb)
+   && /randomBatch\(\$categoryId, \$perSide, 'pe'\)/.test(gb)
+   && /randomBatch\(\$categoryId, \$perSide \* 4\)/.test(gb)
+   && /self::sideOf\(\$img\) !== \$side/.test(gb));
 ok('补抽后剔除跨栏重复（保留竖图）', /isset\(\$sides\['pe'\]\[\$id\]\)/.test(gb));
 ok('返回严格截断到 perSide', (gb.match(/array_slice\(array_values/g) || []).length === 2);
 ok('sideOf：竖图判定需 height > 0', /\(\$h > 0 && \$h > \$w\) \? 'pe' : 'pc'/.test(body(MODEL, 'private static function sideOf(')));

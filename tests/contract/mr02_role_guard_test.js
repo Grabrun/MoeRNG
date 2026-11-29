@@ -1,26 +1,42 @@
-// MR-02 断言脚本: 校验 admin.php 高危路由已挂载 RequireAdminMiddleware、
-// editor 保留路由未挂载，以及 UserController::create/update 的 role 白名单/强制 editor 逻辑。
+// MR-02 断言脚本: 校验后台权限采用「默认拒绝」——
+// admin 组统一挂 RequireAdminMiddleware，editor 只能走 EDITOR_ALLOWED 白名单；
+// 以及 UserController::create/update 的 role 白名单/强制 editor 逻辑。
 // 运行: node tests/contract/mr02_role_guard_test.js （仓库根目录执行）
 const fs = require('fs');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..', '..');
 const adminPhp = fs.readFileSync(path.join(root, 'src', 'admin.php'), 'utf8');
+const mwPhp = fs.readFileSync(path.join(root, 'src', 'app', 'Middleware', 'RequireAdminMiddleware.php'), 'utf8');
 const userCtrl = fs.readFileSync(path.join(root, 'src', 'app', 'Controllers', 'Admin', 'UserController.php'), 'utf8');
 
-// ---------- 1) 提取 admin.php 全部 $router->get/post 注册行 ----------
+const failures = [];
+
+// ---------- 1) 权限策略：group 层守卫 + editor 白名单 ----------
+if (!/\$router->group\('\/admin'/.test(adminPhp)) {
+  failures.push('admin.php 缺少 /admin 路由组');
+}
+// 守卫必须挂在 group 的中间件数组里（而不是逐条内联，漏写即提权）
+const groupTail = adminPhp.slice(adminPhp.lastIndexOf('}, ['));
+if (!/RequireAdminMiddleware::class/.test(groupTail)) {
+  failures.push('admin 组未挂 RequireAdminMiddleware（应采用默认拒绝）');
+}
+// editor 白名单必须存在于中间件
+const allowBlock = mwPhp.slice(mwPhp.indexOf('EDITOR_ALLOWED'), mwPhp.indexOf('];', mwPhp.indexOf('EDITOR_ALLOWED')));
+if (allowBlock === '' || !allowBlock.includes('/admin')) {
+  failures.push('RequireAdminMiddleware 缺少 EDITOR_ALLOWED 白名单');
+}
+const allowed = new Set([...allowBlock.matchAll(/'(\/admin[^']*)'/g)].map(x => x[1]));
+
+// 路由仍逐条注册（白名单校验的前提）；这里只校验白名单归属，不再要求行内内联守卫
 const routeLineRe = /\$router->(get|post)\('([^']+)'/g;
 const routes = [];
 let m;
 while ((m = routeLineRe.exec(adminPhp)) !== null) {
-  const lineStart = adminPhp.lastIndexOf('\n', m.index) + 1;
-  const nl = adminPhp.indexOf('\n', m.index);
-  const lineEnd = nl === -1 ? adminPhp.length : nl;
-  routes.push({ method: m[1].toUpperCase(), path: m[2], line: adminPhp.slice(lineStart, lineEnd) });
+  routes.push({ method: m[1].toUpperCase(), path: m[2] });
 }
 
-// admin 组前缀 /admin 已在 Router::group 拼接，这里按「组内 path」匹配。
-// 高危清单（editor 无权访问，必须含 RequireAdminMiddleware::class）
+// 高危清单（editor 无权访问，必须不在白名单内）
 const adminOnly = [
   ['POST', '/users/create'],
   ['POST', '/users/update'],
@@ -50,9 +66,11 @@ const adminOnly = [
   ['POST', '/images/queue-clear'],
   ['POST', '/images/convert-originals'],
   ['POST', '/images/cleanup-storage'],
+  ['POST', '/images/backfill-hashes'],
+  ['POST', '/images/backfill-thumbs'],
 ];
 
-// editor 保留路由抽查（一律不得含 RequireAdminMiddleware::class）
+// editor 保留路由抽查（必须在白名单内）
 const editorOkSamples = [
   ['GET',  '/'],                    // dashboard
   ['GET',  '/images'],              // images index
@@ -65,23 +83,31 @@ const editorOkSamples = [
   ['GET',  '/users'],
 ];
 
-const failures = [];
-function findRoute(method, p) {
-  return routes.find(r => r.method === method && r.path === p);
-}
+const abs = p => '/admin' + (p === '/' ? '' : p);
 
 for (const [method, p] of adminOnly) {
-  const r = findRoute(method, p);
-  if (!r) { failures.push(`MISSING ROUTE: ${method} ${p}`); continue; }
-  if (!r.line.includes('RequireAdminMiddleware::class')) {
-    failures.push(`NO GUARD(应加未加): ${method} ${p} -> ${r.line.trim()}`);
+  if (!routes.some(r => r.method === method && r.path === p)) {
+    failures.push(`MISSING ROUTE: ${method} ${p}`);
+    continue;
+  }
+  if (allowed.has(abs(p))) {
+    failures.push(`OVER-PERMISSIVE(editor 不该可达): ${method} ${p}`);
   }
 }
 for (const [method, p] of editorOkSamples) {
-  const r = findRoute(method, p);
-  if (!r) { failures.push(`MISSING ROUTE(抽查路由本身丢失): ${method} ${p}`); continue; }
-  if (r.line.includes('RequireAdminMiddleware::class')) {
-    failures.push(`WRONG GUARD(editor 路由被错误加守卫): ${method} ${p} -> ${r.line.trim()}`);
+  if (!routes.some(r => r.method === method && r.path === p)) {
+    failures.push(`MISSING ROUTE(抽查路由本身丢失): ${method} ${p}`);
+    continue;
+  }
+  if (!allowed.has(abs(p))) {
+    failures.push(`TOO-STRICT(editor 路由被挡): ${method} ${p}`);
+  }
+}
+// 白名单不得含未注册路径（防止改名后残留）
+for (const p of allowed) {
+  const pathOnly = p.replace(/^\/admin/, '') || '/';
+  if (!routes.some(r => r.path === pathOnly)) {
+    failures.push(`STALE ALLOWLIST(白名单指向不存在的路由): ${p}`);
   }
 }
 
@@ -118,6 +144,8 @@ if (failures.length) {
 }
 
 console.log('[OK] MR-02 断言通过');
-console.log(`  admin-only 高危路由: ${adminOnly.length} 条，注册行均含 RequireAdminMiddleware::class`);
-console.log(`  editor-ok 抽查路由: ${editorOkSamples.length} 条，注册行均不含该守卫`);
+console.log(`  admin 组: RequireAdminMiddleware 统一挂在 group 层（默认拒绝）`);
+console.log(`  admin-only 高危路由: ${adminOnly.length} 条，均不在白名单`);
+console.log(`  editor-ok 抽查路由: ${editorOkSamples.length} 条，均在白名单`);
+console.log(`  editor 白名单共 ${allowed.size} 条，无失效条目`);
 console.log('  UserController::create/update: role 白名单(admin/editor) + 非admin强制editor + 会话角色守卫 特征齐全');

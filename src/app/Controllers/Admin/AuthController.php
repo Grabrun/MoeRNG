@@ -42,13 +42,19 @@ class AuthController extends Controller
         $remember = $request->input('remember') === '1';
         $ip = substr((string) ($_SERVER['REMOTE_ADDR'] ?? ''), 0, 45);
 
-        // 按 IP 与用户名双维度锁定：防换 IP 爆破，同时抬高锁号攻击成本。
         $userBucket = $this->loginUserBucket($login);
-        if ($this->loginLocked() || $this->userLocked($userBucket)) {
-            AuditLog::record('login_blocked', ['ip' => $ip, 'reason' => 'lockout', 'login' => substr($login, 0, 120)]);
+
+        // 硬锁只针对来源 IP：单点爆破会被挡住，但不会波及同一账号的其他来源。
+        if ($this->loginLocked()) {
+            AuditLog::record('login_blocked', ['ip' => $ip, 'reason' => 'ip_lockout', 'login' => substr($login, 0, 120)]);
             Session::flash('error', '登录尝试过于频繁，请稍后再试。');
             $this->redirect('/admin/login');
             return;
+        }
+        // 同一用户名失败次数过多时只减速、不拒绝。
+        // 硬锁用户名等于把「输错 20 次」变成「锁死管理员」的攻击手段，见审计 P1-10。
+        if ($this->userThrottled($userBucket)) {
+            usleep(500000);
         }
 
         if (Captcha::enabled() && !Captcha::verify((string) $request->input('captcha', ''))) {
@@ -85,9 +91,7 @@ class AuthController extends Controller
         RateLimiter::reset($this->loginBucket($ip));
         RateLimiter::reset($userBucket);
         // 登录后轮换 session ID，防止会话固定。
-        if (session_status() === PHP_SESSION_ACTIVE) {
-            session_regenerate_id(true);
-        }
+        Session::regenerate();
         Session::set('user_id', $user->id);
         Session::set('user_role', $user->role);
         Session::set('user_name', (string) $user->username);
@@ -103,8 +107,9 @@ class AuthController extends Controller
         try {
             $user->last_login = date('Y-m-d H:i:s');
             $user->save();
-        } catch (\Throwable) {
-            // 登录不因缺少 last_login 列而失败。
+        } catch (\Throwable $e) {
+            // 登录本身已成功，不因写登录时间失败而回滚；但要留痕，否则审计断档无从发现。
+            error_log('[MoeRNG] 写入 last_login 失败（user #' . $user->id . '）：' . $e->getMessage());
         }
         AuditLog::record('login_success', ['ip' => $ip], (int) $user->id, (string) $user->username);
         $this->redirect('/admin');
@@ -164,7 +169,13 @@ class AuthController extends Controller
         return 'login-user:' . mb_strtolower(trim($login));
     }
 
-    private function userLocked(string $bucket): bool
+    /**
+     * 该用户名最近的失败次数是否已超过阈值。
+     *
+     * 超阈值只用于给本次请求加延迟（软锁定）：硬锁用户名会让任何人用
+     * 「输错 20 次」把管理员挡在门外，而软锁定仍能把换 IP 爆破拖慢。
+     */
+    private function userThrottled(string $bucket): bool
     {
         if (trim(substr($bucket, strlen('login-user:'))) === '') {
             return false;

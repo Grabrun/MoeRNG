@@ -102,6 +102,8 @@ class StorageProfile extends Model
         }
         $saved = parent::save();
         self::flushCache();
+        // CSP 的 img-src 域名列表由本表推导，改完必须让缓存失效，否则 5 分钟内新域名仍被拦。
+        \App\Core\Cache::forget('csp.hosts');
         return $saved;
     }
 

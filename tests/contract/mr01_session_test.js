@@ -1,8 +1,8 @@
-// MR-01 回归断言：会话硬化入口不得再被 CspNonce 的裸 session_start() 架空。
+// MR-01 回归断言：CSP nonce 不得绕过会话硬化入口。
 // (1) src/app/Core/CspNonce.php 内不得存在裸 session_start( 调用
-// (2) CspNonce.php 三处（generate/get/requireNonce）均走 Session::start()
-// (3) Application.php::bootstrap() 中 Session::start() 调用行号 < sendSecurityHeaders 调用行号
-//     —— 即任何请求先硬化启动会话，再发 CSP（CspNonce::token 才会被触发）。
+// (2) CspNonce 不依赖 Session（2026-11-29 起改为静态属性，每请求一份）
+// (3) Application.php::bootstrap() 中 Session::start() 先于 sendSecurityHeaders()
+//     —— 会话硬化必须发生在任何响应头/视图之前。
 const fs = require('fs');
 const path = require('path');
 
@@ -22,22 +22,24 @@ if (bareStart.length !== 0) {
     throw new Error('MR-01(1) FAIL: CspNonce.php 仍有裸 session_start():\n  ' + bareStart.join('\n  '));
 }
 
-// --- (2) CspNonce.php 中每处会读/写 session 的入口都必须先 Session::start() ---
+// --- (2) CspNonce 不再读写 session ---
 //
-// MR-01 的原意是「不得出现裸 session_start()」；这里改为断言：现存的两个入口
-// （generate() 与 get()）都显式调用 Session::start()。第三个入口 requireNonce()
-// 已随 2026-10-12 审计作为死代码删除（全仓零调用方），故期望值由 3 改为 2。
-// 若将来新增入口，此断言会提醒同步更新。
+// MR-01 的原意是「不得出现裸 session_start()」。2026-11-29 复核后 nonce 改为静态属性：
+// 它只需要「同一请求内一致」，入 session 反而让它跨请求存活、削弱每响应唯一性。
+// 因此此处期望值从 2（generate + get）降为 0，并额外断言文件里不出现任何 Session 调用。
 const sessionStartCalls = [];
 cspLines.forEach((line, i) => {
     const t = line.trim();
     if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')) return;
     if (/Session::start\s*\(\s*\)/.test(line)) sessionStartCalls.push(i + 1);
 });
-const EXPECTED_SESSION_STARTS = 2; // generate() + get()
+const EXPECTED_SESSION_STARTS = 0;
 if (sessionStartCalls.length !== EXPECTED_SESSION_STARTS) {
     throw new Error(`MR-01(2) FAIL: CspNonce.php 期望 ${EXPECTED_SESSION_STARTS} 处 Session::start()，实际 `
         + sessionStartCalls.length + ' 处 @行 ' + sessionStartCalls.join(','));
+}
+if (/Session::/.test(csp)) {
+    throw new Error('MR-01(2a) FAIL: CspNonce.php 又依赖 Session 了（nonce 应只存在于本请求内）');
 }
 // 反向断言：不得出现裸 session_start()（必须走 Session::start() 的加固入口）。
 const bareSessionStart = cspLines.filter(l => /(?<!::)\bsession_start\s*\(/.test(l)
@@ -63,6 +65,6 @@ if (!(sessionCallLine < secHeadersLine)) {
 
 console.log('[OK] MR-01 断言全部通过');
 console.log('  (1) CspNonce.php 无裸 session_start()');
-console.log('  (2) CspNonce.php Session::start() 三处 @行 ' + sessionStartCalls.join(', '));
+console.log('  (2) CspNonce 不依赖 Session（Session::start() 调用 ' + sessionStartCalls.length + ' 处）');
 console.log('  (3) Application.php: Session::start() @行 ' + sessionCallLine
     + ' < sendSecurityHeaders(false) @行 ' + secHeadersLine + '（会话先于 CSP 硬化启动）');

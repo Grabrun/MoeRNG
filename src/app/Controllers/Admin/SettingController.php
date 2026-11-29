@@ -178,7 +178,20 @@ class SettingController extends Controller
 
         // Setting::set 已同步写入 Config，无需 reload（reload 只重读 config/*.php，会丢掉 settings 缓存）。
 
-        Session::flash('success', '「' . self::GROUPS[$group]['label'] . '」已保存' . ($diff === [] ? '（无变更）' : '，变更 ' . count($diff) . ' 项'));
+        // 限流表在「开启限流」这一刻建一次：中间件不必再每请求探测表是否存在。
+        $notice = '';
+        if (Setting::get('api_rate_limit_enabled', '0') === '1') {
+            try {
+                $err = \App\Core\Application::ensureRateLimitTable(\App\Core\Database::getInstance());
+                if ($err !== '') {
+                    $notice = '（警告：限流已开启但计数表初始化失败——' . $err . '）';
+                }
+            } catch (\Throwable $e) {
+                $notice = '（警告：限流已开启但计数表初始化失败——' . $e->getMessage() . '）';
+            }
+        }
+
+        Session::flash('success', '「' . self::GROUPS[$group]['label'] . '」已保存' . ($diff === [] ? '（无变更）' : '，变更 ' . count($diff) . ' 项') . $notice);
         $this->redirect('/admin/settings?tab=' . $group . '#' . $group);
     }
 

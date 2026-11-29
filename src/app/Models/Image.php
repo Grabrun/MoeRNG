@@ -256,17 +256,34 @@ class Image extends Model
             . self::STATE_PENDING . "')";
     }
 
+    /**
+     * 生成列 `thumb_meta` 是否存在。
+     *
+     * 结果先看 settings.has_thumb_meta（迁移成功时写入），避免 FPM 下每请求问一次 DDL；
+     * 设置缺失（老库首次升级到本版本）才探测一次并落库。**不用默认值兜死**：
+     * 生成列加不上时仍能退回 JSON 表达式，队列与健康检查不会因 Unknown column 直接 500。
+     */
     private static function hasThumbMetaColumn(): bool
     {
         if (self::$thumbMetaColumn !== null) {
             return self::$thumbMetaColumn;
         }
+        $flag = Setting::get('has_thumb_meta', '');
+        if ($flag !== '') {
+            return self::$thumbMetaColumn = ($flag === '1');
+        }
         try {
             $stmt = Database::getInstance()->query("SHOW COLUMNS FROM `images` LIKE 'thumb_meta'");
-            return self::$thumbMetaColumn = $stmt->fetchColumn() !== false;
+            $exists = $stmt->fetchColumn() !== false;
         } catch (\Throwable) {
+            // 查不到结构（DB 抖动）时先按「无列」走安全分支，但不落库，下次重新探测。
             return self::$thumbMetaColumn = false;
         }
+        try {
+            Setting::set('has_thumb_meta', $exists ? '1' : '0');
+        } catch (\Throwable) {
+        }
+        return self::$thumbMetaColumn = $exists;
     }
 
     /** null = 未知（尚未生成或尚未补全），不是 0，也不可用原图字节顶替。 */
@@ -400,8 +417,10 @@ class Image extends Model
     /**
      * 区间随机取一行：MIN/MAX 定界 → 随机 id → 取第一条 id >= 随机值 → 回绕兜底。
      *
-     * 复杂度 O(log n)。原实现是 COUNT(*) + LIMIT 1 OFFSET n，两者都随行数线性增长；
-     * 这是 /api/v1/random 的主路径，图库越大越慢，因此换成主键区间采样。
+     * 代价：MIN/MAX 需要扫过所有符合 process_status/status 条件的行（索引扫描，不回表），
+     * 之后每次定位是 O(log n)。相比原来的 COUNT(*) + LIMIT 1 OFFSET n，省掉了随 n 线性
+     * 增长的 OFFSET 遍历；但**整体仍是 O(n) 扫描**，不是 O(log n)。
+     * 这是 /api/v1/random 的主路径，图库更大时应改为预生成随机 id 池而不是继续调这里。
      * 分布按 id 间隙加权（删图留下空洞时略有偏斜），对「随机图」场景足够。
      *
      * @param array<int, int> $params
@@ -519,8 +538,15 @@ class Image extends Model
 
         foreach (['pc', 'pe'] as $side) {
             if (count($sides[$side]) >= $perSide) continue;
-            foreach (self::randomBatch($categoryId, $perSide, $side) as $img) {
+            // pe 的 SQL 条件（height > width）与 sideOf() 一致，可直接定向查；
+            // pc 不同：orientationSql('pc') 排除 height = 0 的历史行，而 sideOf() 把它们归 pc。
+            // 为保证「补抽」与「首轮分组」同一口径，pc 侧走无方向查询再过滤。
+            $pool = $side === 'pe'
+                ? self::randomBatch($categoryId, $perSide, 'pe')
+                : self::randomBatch($categoryId, $perSide * 4);
+            foreach ($pool as $img) {
                 if (count($sides[$side]) >= $perSide) break;
+                if (self::sideOf($img) !== $side) continue;
                 $sides[$side][(int) $img->id] = $img;
             }
         }

@@ -70,7 +70,10 @@ class Application
             }
 
             // 存储配置加载后重发 CSP，带上 CDN/桶域名，否则跨域图片被拦。
-            $this->sendSecurityHeaders(true);
+            // API 入口返回 JSON，CSP 对 JSON 响应不生效；跳过可省掉每次的 profile 加载与凭据解密。
+            if (strtolower(basename((string) ($_SERVER['SCRIPT_NAME'] ?? ''))) !== 'api.php') {
+                $this->sendSecurityHeaders(true);
+            }
         }
     }
 
@@ -81,6 +84,8 @@ class Application
             foreach ($settings as $key => $value) {
                 Config::set('settings.' . $key, $value);
             }
+            // 只有全表读成功才标记：读失败时让 get() 继续走 DB 回退，而不是静默全用默认值。
+            \App\Models\Setting::markAllLoaded();
         } catch (\Throwable) {
         }
     }
@@ -146,27 +151,31 @@ class Application
 
     private function storageImageHosts(): array
     {
-        $hosts = [];
-        try {
-            $profiles = \App\Models\StorageProfile::all('sort_order ASC, id ASC');
-        } catch (\Throwable) {
-            return [];
-        }
-        foreach ($profiles as $profile) {
-            if (!$profile->isEnabled()) {
-                continue;
-            }
+        // 结果只随存储配置变化：缓存 5 分钟，StorageProfile::save() 会主动失效。
+        // 否则每个 HTML 请求都要查一次 profile 表、解密全部凭据、再生成一次预签名 URL。
+        return (array) Cache::remember('csp.hosts', 300, function (): array {
+            $hosts = [];
             try {
-                $url = $profile->driver()->url('__csp_probe__.png');
+                $profiles = \App\Models\StorageProfile::all('sort_order ASC, id ASC');
             } catch (\Throwable) {
-                continue;
+                return [];
             }
-            $host = parse_url($url, PHP_URL_HOST);
-            if (is_string($host) && $host !== '') {
-                $hosts[$host] = true;
+            foreach ($profiles as $profile) {
+                if (!$profile->isEnabled()) {
+                    continue;
+                }
+                try {
+                    $url = \App\Models\StorageProfile::cachedDriver($profile)->url('__csp_probe__.png');
+                } catch (\Throwable) {
+                    continue;
+                }
+                $host = parse_url($url, PHP_URL_HOST);
+                if (is_string($host) && $host !== '') {
+                    $hosts[$host] = true;
+                }
             }
-        }
-        return array_keys($hosts);
+            return array_keys($hosts);
+        });
     }
 
     /**
@@ -231,6 +240,8 @@ class Application
         try {
             if ($migrationError === '') {
                 \App\Models\Setting::set('schema_version', self::SCHEMA_VERSION);
+                // 迁移成功 = 生成列已就绪，Image 不必再每请求 SHOW COLUMNS。
+                \App\Models\Setting::set('has_thumb_meta', '1');
                 if (Config::get('settings.migration_last_error', '') !== '') {
                     \App\Models\Setting::set('migration_last_error', '');
                 }
@@ -317,7 +328,8 @@ class Application
         }
 
         // 重索引失败只记日志：进 migration_error 会让版本戳永不写入、每次请求重试。
-        $logOnly = ['idx_path', 'idx_status_thumb_meta'];
+        // 用前缀判断而非白名单：images 表没有任何 UNIQUE 索引，所有 idx_ 都是性能索引，
+        // 建失败只会变慢，不该阻断版本戳（新增索引也不会再漏进白名单）。
         $existing = [];
         try {
             foreach ($db->query('SHOW INDEX FROM `images`')->fetchAll(\PDO::FETCH_ASSOC) as $r) {
@@ -337,7 +349,7 @@ class Application
                 if (stripos($msg, '1061') !== false || stripos($msg, 'duplicate key name') !== false) {
                     continue;
                 }
-                if (in_array($name, $logOnly, true)) {
+                if (str_starts_with($name, 'idx_')) {
                     error_log('[MoeRNG] ADD INDEX ' . $name . ' 失败（不影响功能，仅查询变慢）: ' . $msg);
                     continue;
                 }
@@ -672,25 +684,15 @@ class Application
         $this->router->dispatch($method, $path);
     }
 
-    /** 到期才注册 shutdown 备份；真正的抢锁与执行仍在 maybeAutoBackup() 里。 */
+    /**
+     * 注册 shutdown 备份。
+     *
+     * 周期判断、抢锁、执行全部留给 maybeAutoBackup()：这里只留一个内存里的开关判断，
+     * 响应前不读 lockFile（原实现在 dispatch 之前读一次、shutdown 里再读一次）。
+     */
     private function scheduleAutoBackup(): void
     {
         if ((string) Config::get('settings.backup_enabled', '0') !== '1') {
-            return;
-        }
-        $hours = match ((string) Config::get('settings.backup_period', 'daily')) {
-            'weekly' => 168,
-            'monthly' => 720,
-            default => 24,
-        };
-        $lockFile = dirname(__DIR__, 2) . '/var/backup-lock';
-        $state = is_file($lockFile)
-            ? (array) json_decode((string) @file_get_contents($lockFile), true)
-            : [];
-        if (time() - (int) ($state['last'] ?? 0) < $hours * 3600) {
-            return;
-        }
-        if ((int) ($state['started'] ?? 0) > 0 && time() - (int) $state['started'] < 3600) {
             return;
         }
 

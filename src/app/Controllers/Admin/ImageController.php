@@ -1053,35 +1053,38 @@ class ImageController extends Controller
      *
      * @return array{pending:int, processing:int, done:int, failed:int, no_thumb:int, meta_retryable:int, total:int}
      */
+    /**
+     * 队列统计的唯一来源：一条聚合查询。
+     *
+     * 状态计数与两个派生计数合并成单次扫描 —— idx_status_thumb_meta 覆盖
+     * (process_status, thumb_meta)，整个查询走覆盖索引，不回表、不产生多次 RTT。
+     *
+     * @return array{pending:int, processing:int, done:int, failed:int, no_thumb:int, meta_retryable:int, total:int}
+     */
     private function queueStatsSnapshot(\PDO $pdo): array
     {
-        $byStatus = [];
-        $total = 0;
-        foreach ($pdo->query(
-            "SELECT `process_status` AS s, COUNT(*) AS n FROM `images` GROUP BY `process_status`"
-        ) as $r) {
-            $byStatus[(string) $r['s']] = (int) $r['n'];
-            $total += (int) $r['n'];
-        }
+        $pending   = \App\Models\Image::thumbMetaPendingSql();
+        $retryable = \App\Models\Image::thumbMetaRetryableSql();
 
-        $noThumb = (int) $pdo->query(
-            "SELECT COUNT(*) FROM `images` WHERE `process_status` = 'done' AND ("
-            . \App\Models\Image::thumbMetaPendingSql() . ")"
-        )->fetchColumn();
-
-        $retryable = (int) $pdo->query(
-            "SELECT COUNT(*) FROM `images` WHERE `process_status` = 'done' AND ("
-            . \App\Models\Image::thumbMetaRetryableSql() . ")"
-        )->fetchColumn();
+        $row = $pdo->query(
+            "SELECT COUNT(*) AS total, "
+            . "COALESCE(SUM(CASE WHEN `process_status` = 'pending' THEN 1 ELSE 0 END), 0) AS pending, "
+            . "COALESCE(SUM(CASE WHEN `process_status` = 'processing' THEN 1 ELSE 0 END), 0) AS processing, "
+            . "COALESCE(SUM(CASE WHEN `process_status` = 'done' THEN 1 ELSE 0 END), 0) AS done, "
+            . "COALESCE(SUM(CASE WHEN `process_status` = 'failed' THEN 1 ELSE 0 END), 0) AS failed, "
+            . "COALESCE(SUM(CASE WHEN `process_status` = 'done' AND ({$pending}) THEN 1 ELSE 0 END), 0) AS no_thumb, "
+            . "COALESCE(SUM(CASE WHEN `process_status` = 'done' AND ({$retryable}) THEN 1 ELSE 0 END), 0) AS meta_retryable "
+            . "FROM `images`"
+        )->fetch(\PDO::FETCH_ASSOC) ?: [];
 
         return [
-            'pending'        => $byStatus['pending'] ?? 0,
-            'processing'     => $byStatus['processing'] ?? 0,
-            'done'           => $byStatus['done'] ?? 0,
-            'failed'         => $byStatus['failed'] ?? 0,
-            'no_thumb'       => $noThumb,
-            'meta_retryable' => $retryable,
-            'total'          => $total,
+            'pending'        => (int) ($row['pending'] ?? 0),
+            'processing'     => (int) ($row['processing'] ?? 0),
+            'done'           => (int) ($row['done'] ?? 0),
+            'failed'         => (int) ($row['failed'] ?? 0),
+            'no_thumb'       => (int) ($row['no_thumb'] ?? 0),
+            'meta_retryable' => (int) ($row['meta_retryable'] ?? 0),
+            'total'          => (int) ($row['total'] ?? 0),
         ];
     }
 
@@ -1593,7 +1596,8 @@ class ImageController extends Controller
                 $profile = StorageProfile::resolve(
                     $row['storage_profile_id'] !== null ? (int) $row['storage_profile_id'] : null
                 );
-                $driver = $profile?->driver();
+                // 循环内不能再用 driver()：它每次新建驱动并解密一遍凭据，批量转换 N 张就是 N 次。
+                $driver = $profile !== null ? StorageProfile::cachedDriver($profile) : null;
                 if ($driver === null) {
                     $failed++;
                     $notes['存储实例不可用'] = ($notes['存储实例不可用'] ?? 0) + 1;

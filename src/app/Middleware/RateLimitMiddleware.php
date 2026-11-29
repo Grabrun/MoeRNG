@@ -9,6 +9,12 @@ use App\Core\Database;
 use App\Models\Setting;
 use App\Models\ApiKey;
 
+/**
+ * API 限流：DB 固定窗口，按「已验证的 API Key」或「来源 IP」分桶。
+ *
+ * 与 Core\RateLimiter（文件型，登录锁定专用）是两套实现，原因见该类的类注释：
+ * 这里需要跨进程原子计数，那里需要不依赖 DB。
+ */
 class RateLimitMiddleware
 {
     public function handle(Request $request, callable $next): mixed
@@ -23,8 +29,11 @@ class RateLimitMiddleware
         }
 
         // 只对已验证有效的 key 分桶：否则随机 X-API-Key 每次都能拿到新计数行，限流被绕过且计数表无界膨胀。
+        // 鉴权中间件排在前面，已解析过的 Key 直接复用；鉴权关闭时它不会解析，这里才自己查。
+        // $apiKey 必须无条件取出：下面算桶标识（key:<md5>）时要用。
         $apiKey = (string) $request->header('x-api-key', '');
-        $keyModel = $apiKey !== '' ? ApiKey::findByKey($apiKey) : null;
+        $keyModel = $request->apiKey
+            ?? ($apiKey !== '' ? ApiKey::findByKey($apiKey) : null);
         $validKey = $keyModel !== null && ($keyModel->status ?? '') === 'active';
 
         $identifier = $validKey
@@ -41,8 +50,6 @@ class RateLimitMiddleware
         $now = time();
         $windowKey = floor($now / $windowSeconds);
         $resetAt = ($windowKey + 1) * $windowSeconds;
-
-        $this->ensureRateLimitTable();
 
         // 过期行清理降频：每个请求都删一次等于给每次 API 调用加一条写语句。
         // 1% 概率触发足够；过期行不参与当前窗口计数（window_key 不同），多留一会无副作用。
@@ -98,21 +105,5 @@ class RateLimitMiddleware
         }
 
         return $next($request);
-    }
-
-    private static bool $rateLimitTableReady = false;
-
-    private function ensureRateLimitTable(): void
-    {
-        if (self::$rateLimitTableReady) {
-            return;
-        }
-        try {
-            $pdo = Database::getInstance();
-            $err = \App\Core\Application::ensureRateLimitTable($pdo);
-            // 唯一键补齐失败时不重复尝试（每请求做一次去重 DELETE 比退化更糟）；表本身在就继续。
-            self::$rateLimitTableReady = $err === '' || $pdo->query('SELECT 1 FROM rate_limits LIMIT 1') !== false;
-        } catch (\Throwable) {
-        }
     }
 }

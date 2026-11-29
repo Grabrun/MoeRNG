@@ -3,9 +3,22 @@ declare(strict_types=1);
 
 namespace App\Core;
 
-/** 文件型滑动窗口限流，仅用于登录失败锁定（每 IP 一个 login:<ip> 桶）。 */
+/**
+ * 文件型滑动窗口限流，仅用于登录失败锁定（每 IP 一个 login:<ip> 桶）。
+ *
+ * 为什么不与 API 限流（RateLimitMiddleware 的 DB 固定窗口）合并：
+ * 登录恰好发生在「数据库可能不可用」的时刻，文件锁不依赖 DB 才能保证锁定有效；
+ * API 限流要求跨进程原子计数与可观测的窗口重置，DB 的 ON DUPLICATE KEY 更合适。
+ * 两套语义不同，强行统一会让登录在 DB 故障时变成 fail-open。
+ */
 class RateLimiter
 {
+    /**
+     * 返回限流目录；不可用时返回哨兵 "\x00FAIL"。
+     *
+     * NUL 字节不可能出现在合法路径里，因此不会与真实目录冲突。各方法据此
+     * 失败关闭（拒绝本次请求），而不是抛异常把登录页变成 500。
+     */
     private static function dir(): string
     {
         $dir = dirname(__DIR__, 2) . '/var/rate-limit';

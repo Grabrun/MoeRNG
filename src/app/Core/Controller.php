@@ -47,7 +47,12 @@ abstract class Controller
         exit;
     }
 
-    /** 调用方是否期望 JSON（fetch 请求）而非跳转。 */
+    /**
+     * 调用方是否期望 JSON（fetch 请求）而非跳转。
+     *
+     * 与 Request::wantsJson() 同一判定；此处拿不到 Request 实例（ok()/fail() 签名不接它），
+     * 故直接读超全局。改判定条件时两处必须一起改。
+     */
     protected function isAjax(): bool
     {
         if (strtolower((string) ($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '')) === 'xmlhttprequest') {

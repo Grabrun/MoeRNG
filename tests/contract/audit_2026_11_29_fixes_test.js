@@ -41,12 +41,16 @@ ok(/moe-rng-' \. \$stamp \. '\.zip/.test(BACKUP), 'delete() 兼容无后缀旧�
 ok(/if \(!preg_match\('\/\^\\d\{8\}-\\d\{6\}\$\/', \$stamp\)\)/.test(BACKUP),
   'delete() 拒绝非 Ymd-His 的 stamp');
 
-group('A3 队列统计可命中索引');
-ok(/COUNT\(\*\) FROM `images` WHERE `process_status` = 'done' AND \(/.test(CTRL),
-  '派生计数改为等值 COUNT');
-ok(!/SUM\(CASE WHEN `process_status` = 'done'/.test(CTRL), '不再有 SUM(CASE) 全表扫描');
+group('A3 队列统计走覆盖索引');
+// 2026-11-29 复核：3 条等值 COUNT 的写法只增加 RTT，没有实测收益；
+// 收敛回单条聚合，所有列都在 idx_status_thumb_meta 里，可 index-only scan。
+ok(/SELECT COUNT\(\*\) AS total/.test(CTRL) && /AS no_thumb/.test(CTRL)
+  && /AS meta_retryable/.test(CTRL), '队列统计收敛为单条聚合');
+ok(/Image::thumbMetaPendingSql\(\)/.test(CTRL) && /Image::thumbMetaRetryableSql\(\)/.test(CTRL),
+  '派生条件仍走生成列裸名（不退回 JSON_EXTRACT）');
+ok(!/GROUP BY `process_status`/.test(CTRL), '不再有多余的状态分组查询');
 
-group('A4 随机取图 O(log n)');
+group('A4 随机取图改为 id 区间采样');
 const imgCode = IMG.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
 ok(!/LIMIT 1 OFFSET|OFFSET \{\$offset\}/.test(imgCode), '无 COUNT+OFFSET 取样');
 ok(/SELECT MIN\(`id`\) AS lo, MAX\(`id`\) AS hi/.test(IMG), 'MIN/MAX 界定 id 区间');
@@ -168,8 +172,9 @@ ok(/Image::whereIn\('id', \$ids\)/.test(CTRL), '批量删除一次取回');
 ok(/function whereIn/.test(read('src/app/Core/Model.php')), 'Model::whereIn 存在');
 
 group('C11 聚合值缓存');
-ok(/Cache::remember\(\s*'count\.images\.active'/.test(read('src/app/Controllers/HomeController.php')),
-  '首页计数走缓存');
+// 首页与 API 必须同口径、同 cache key，否则两处数字对不上。
+ok(/Cache::remember\(\s*'count\.images\.done'/.test(read('src/app/Controllers/HomeController.php')),
+  '首页计数走缓存且与 API 同口径');
 ok(/Cache::remember\(\s*'count\.images\.done'/.test(read('src/app/Controllers/ApiController.php')),
   'stats 计数走缓存');
 
@@ -178,10 +183,14 @@ ok(/random_int\(1, 100\) === 1/.test(read('src/app/Middleware/RateLimitMiddlewar
   '过期行清理改为概率触发');
 
 group('C13 重操作限管理员');
-ok(/backfill-thumbs', \[\$images, 'backfillThumbs'\], \[\\App\\Middleware\\RequireAdminMiddleware::class\]/.test(read('src/admin.php')),
-  'backfill-thumbs 需管理员');
-ok(/backfill-hashes', \[\$images, 'backfillHashes'\], \[\\App\\Middleware\\RequireAdminMiddleware::class\]/.test(read('src/admin.php')),
-  'backfill-hashes 需管理员');
+{
+  // 权限改为「group 统一守卫 + editor 白名单」：这里验两个重操作都不在白名单。
+  const mwSrc = read('src/app/Middleware/RequireAdminMiddleware.php');
+  const allow = mwSrc.slice(mwSrc.indexOf('EDITOR_ALLOWED'), mwSrc.indexOf('];', mwSrc.indexOf('EDITOR_ALLOWED')));
+  const groupGuarded = /\}, \[[\s\S]{0,200}?RequireAdminMiddleware::class/.test(read('src/admin.php'));
+  ok(groupGuarded && !allow.includes("'/admin/images/backfill-thumbs'"), 'backfill-thumbs 需管理员');
+  ok(groupGuarded && !allow.includes("'/admin/images/backfill-hashes'"), 'backfill-hashes 需管理员');
+}
 
 group('C14 save() 返回值校验');
 ok(/if \(!\$image->save\(\)\)/.test(CTRL), '图片更新校验 save()');
