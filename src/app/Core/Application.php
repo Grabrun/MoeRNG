@@ -153,29 +153,33 @@ class Application
     {
         // 结果只随存储配置变化：缓存 5 分钟，StorageProfile::save() 会主动失效。
         // 否则每个 HTML 请求都要查一次 profile 表、解密全部凭据、再生成一次预签名 URL。
-        return (array) Cache::remember('csp.hosts', 300, function (): array {
-            $hosts = [];
-            try {
+        //
+        // 查表失败必须抛出到外层：不能让一次 DB 抖动把空列表缓存 5 分钟 ——
+        // 那会让所有 CDN 图在这段时间被 CSP 拦掉，比「每次都重算」的旧行为更糟。
+        try {
+            return (array) Cache::remember('csp.hosts', 300, function (): array {
+                $hosts = [];
                 $profiles = \App\Models\StorageProfile::all('sort_order ASC, id ASC');
-            } catch (\Throwable) {
-                return [];
-            }
-            foreach ($profiles as $profile) {
-                if (!$profile->isEnabled()) {
-                    continue;
+                foreach ($profiles as $profile) {
+                    if (!$profile->isEnabled()) {
+                        continue;
+                    }
+                    try {
+                        $url = \App\Models\StorageProfile::cachedDriver($profile)->url('__csp_probe__.png');
+                    } catch (\Throwable) {
+                        continue;
+                    }
+                    $host = parse_url($url, PHP_URL_HOST);
+                    if (is_string($host) && $host !== '') {
+                        $hosts[$host] = true;
+                    }
                 }
-                try {
-                    $url = \App\Models\StorageProfile::cachedDriver($profile)->url('__csp_probe__.png');
-                } catch (\Throwable) {
-                    continue;
-                }
-                $host = parse_url($url, PHP_URL_HOST);
-                if (is_string($host) && $host !== '') {
-                    $hosts[$host] = true;
-                }
-            }
-            return array_keys($hosts);
-        });
+                return array_keys($hosts);
+            });
+        } catch (\Throwable) {
+            // 本次请求不带 CDN 域名（少数图可能被拦），但不污染缓存，下个请求会重试。
+            return [];
+        }
     }
 
     /**
