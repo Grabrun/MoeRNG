@@ -191,6 +191,22 @@ class SettingController extends Controller
             }
         }
 
+        // 改了「保留份数」立刻生效。prune() 原先只在 create() 里跑，
+        // 改完设置要等下一次自动备份才清理，表现就是「设了 5 份、列表里却有 12 份」。
+        if (isset($fields['backup_keep'])) {
+            try {
+                [$pruned, $pruneFailed] = \App\Core\BackupService::prune();
+                if ($pruned > 0) {
+                    $notice .= "，已清理 {$pruned} 个旧备份";
+                }
+                if ($pruneFailed > 0) {
+                    $notice .= "；{$pruneFailed} 个旧备份删除失败（文件属主可能不是当前运行用户）";
+                }
+            } catch (\Throwable $e) {
+                $notice .= '；旧备份清理失败：' . $e->getMessage();
+            }
+        }
+
         Session::flash('success', '「' . self::GROUPS[$group]['label'] . '」已保存' . ($diff === [] ? '（无变更）' : '，变更 ' . count($diff) . ' 项') . $notice);
         $this->redirect('/admin/settings?tab=' . $group . '#' . $group);
     }
@@ -585,12 +601,16 @@ class SettingController extends Controller
             )->fetchColumn();
             $checks['legacy_refs'] = [
                 'ok' => $noProfile === 0 && $urlLeft === 0,
+                // 两种残留的后果完全不同，必须分开说：缺实例会让读取报错，
+                // 残留 url 只是历史冗余（读取一律按存储实例解析，不看这一列）。
                 'detail' => ($noProfile === 0 && $urlLeft === 0)
                     ? '无历史兼容数据残留'
-                    : "{$noProfile} 张缺存储实例归属、{$urlLeft} 行残留 url 列 —— "
-                        . '运行 php cli/migrate-to-latest.php --apply 完成一次性迁移'
-                        . '（迁移前这些图片的读取会明确报错）',
-                'fixable' => false,
+                    : implode('；', array_filter([
+                        $noProfile > 0 ? "{$noProfile} 张图缺存储实例归属（这些图读取会报错）" : '',
+                        $urlLeft > 0 ? "{$urlLeft} 行残留 url 列（历史冗余，清空不影响读取）" : '',
+                    ])),
+                // 只有「残留 url」能在后台安全清理；缺归属要靠旧字段推断实例，留给 CLI。
+                'fixable' => $noProfile === 0 && $urlLeft > 0,
                 'extra' => ['no_profile' => $noProfile, 'url_left' => $urlLeft],
             ];
         } catch (\Throwable $e) {
@@ -721,6 +741,22 @@ class SettingController extends Controller
                 \App\Models\ContentHash::ensureTable($pdo);
                 $applied++;
             }
+
+            // 历史残留：url 列已无读取方（一律按存储实例解析路径），清空纯属去冗余。
+            $legacy = $checks['legacy_refs']['extra'] ?? [];
+            $urlLeft = (int) ($legacy['url_left'] ?? 0);
+            $noProfile = (int) ($legacy['no_profile'] ?? 0);
+            if ($urlLeft > 0) {
+                $clearedRows = (int) $pdo->exec("UPDATE `images` SET `url` = '' WHERE `url` <> ''");
+                if ($clearedRows > 0) {
+                    $deletedRows += $clearedRows;
+                    $applied++;
+                }
+            }
+            if ($noProfile > 0) {
+                // 回填归属要按旧字段推断实例，风险高于「清空一个没人读的列」，不在后台做。
+                $errors[] = "{$noProfile} 张图缺存储实例归属，需运行 php cli/migrate-to-latest.php --apply 回填。";
+            }
         } catch (\Throwable $e) {
             $errors[] = $e->getMessage();
         }
@@ -728,15 +764,17 @@ class SettingController extends Controller
         $after = $this->runHealthChecks();
         $schemaOkAfter = $after['schema']['ok'] ?? false;
         $orphanOkAfter = $after['orphan_settings']['ok'] ?? true;
+        $legacyOkAfter = $after['legacy_refs']['ok'] ?? true;
 
         $this->json([
-            'success' => $schemaOkAfter && $orphanOkAfter && $errors === [],
+            'success' => $schemaOkAfter && $orphanOkAfter && $legacyOkAfter && $errors === [],
             'applied' => $applied,
             'already' => $already,
             'deleted_rows' => $deletedRows,
             'errors' => $errors,
             'schema_ok_after' => $schemaOkAfter,
             'orphan_ok_after' => $orphanOkAfter,
+            'legacy_ok_after' => $legacyOkAfter,
             'checks_after' => $after,
         ]);
     }

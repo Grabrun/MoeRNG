@@ -163,10 +163,17 @@ class BackupService
             }
         }
 
-        self::prune();
+        [$pruned, $pruneFailed] = self::prune();
 
         $size = is_file($finalFile) ? (int) filesize($finalFile) : 0;
-        return [true, '备份完成：' . basename($finalFile) . ' (' . self::humanSize($size) . ')', basename($finalFile)];
+        $message = '备份完成：' . basename($finalFile) . ' (' . self::humanSize($size) . ')';
+        if ($pruned > 0) {
+            $message .= "，已清理 {$pruned} 个旧备份";
+        }
+        if ($pruneFailed > 0) {
+            $message .= "；{$pruneFailed} 个旧备份删除失败（文件属主可能不是当前运行用户）";
+        }
+        return [true, $message, basename($finalFile)];
     }
 
     /** @return list<array{label: string, dir: string, exclude: list<string>}> */
@@ -224,21 +231,37 @@ class BackupService
         }
     }
 
-    /** 清理到 settings.backup_keep；同一 stamp 的 zip 与 sql 算一组。 */
-    public static function prune(): void
+    /**
+     * 清理到 settings.backup_keep；同一 stamp 的 zip 与 sql 算一组。
+     *
+     * 返回 [删除成功数, 删除失败数]。失败几乎只有一种原因：备份文件属主不是
+     * 当前 PHP 运行用户（历史上用 root 跑过备份），unlink 会被目录权限拒绝。
+     * 以前这里用 @unlink 静默吞掉，表现为「保留份数设了 5、列表却有 12 份」且无从排查。
+     *
+     * @return array{0:int,1:int}
+     */
+    public static function prune(): array
     {
         $keep = max(1, (int) (Setting::get('backup_keep', '7') ?: 7));
         try {
             $groups = self::groups();
         } catch (\Throwable) {
-            return;
+            return [0, 0];
         }
+        $deleted = 0;
+        $failed = 0;
         while (count($groups) > $keep) {
             $oldest = array_pop($groups);
             foreach ($oldest as $file) {
-                @unlink($file);
+                if (@unlink($file)) {
+                    $deleted++;
+                } elseif (is_file($file)) {
+                    $failed++;
+                    error_log('[MoeRNG] 备份清理失败（检查文件属主）：' . $file);
+                }
             }
         }
+        return [$deleted, $failed];
     }
 
     /** 备份列表，最新在前：每项 ['name','size','mtime','files'=>[...]]。路径非法时返回空列表。 */

@@ -2298,6 +2298,10 @@ class ImageController extends Controller
                 $detectedMime = 'image/webp';
                 clearstatcache(true, $tmpName);
                 $fileSize = (int) @filesize($tmpName);
+            } elseif ($conv['note'] === 'already-webp') {
+                // 内容已是 WebP 但原文件名可能叫 .jpg（改名上传）。扩展名必须跟内容走，
+                // 否则 convertOriginals 的 `path NOT LIKE '%.webp'` 会反复选中它空跑一次转码。
+                $ext = 'webp';
             }
 
             $dstSha256 = $conv['ok'] ? ($this->sha256File($tmpName) ?? $srcSha256) : $srcSha256;
