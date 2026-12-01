@@ -6,7 +6,7 @@ namespace App\Core;
 class Application
 {
     /** 自迁移版本戳：与 settings.schema_version 一致则跳过迁移；新增迁移必须递增。 */
-    private const SCHEMA_VERSION = '2026-11-29-1';
+    private const SCHEMA_VERSION = '2026-12-01-1';
 
     private static ?self $instance = null;
     private static bool $cliBooted = false;
@@ -292,8 +292,34 @@ class Application
             return self::ensureColumns($db, 'users', self::schemaExpectations()['columns']['users']);
         });
         $step(static function () use ($db) { return self::pruneDeadStatusValues($db); });
+        $step(static function () use ($db) { return self::dropLegacyUrlColumn($db); });
 
         return implode(' | ', $errors);
+    }
+
+    /**
+     * 删除 v1 遗留的 images.url 列。
+     *
+     * v2 起 URL 一律按 storage_profile_id + path 实时解析（Image::url()），该列既无读取方
+     * 也无写入方；保留它只会让「残留 url」在每次审计与迁移里反复出现——历史上清过一轮，
+     * 用户仍被 1413 行历史值反复困扰。幂等：列不存在直接跳过。
+     */
+    private static function dropLegacyUrlColumn(\PDO $db): string
+    {
+        try {
+            $has = $db->query(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS"
+                . " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'images' AND COLUMN_NAME = 'url'"
+            )->fetchColumn();
+            if ((int) $has === 0) {
+                return '';
+            }
+            $db->exec('ALTER TABLE `images` DROP COLUMN `url`');
+        } catch (\Throwable $e) {
+            // 删除失败只是留着一列冗余，不影响读取，不该阻断版本戳（否则每次请求重试迁移）。
+            error_log('[MoeRNG] images.url 列删除失败（可忽略）: ' . $e->getMessage());
+        }
+        return '';
     }
 
     private static function ensureImageColumns(\PDO $db): string

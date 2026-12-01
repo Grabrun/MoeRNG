@@ -501,16 +501,25 @@ if (class_exists(\App\Storage\LocalDriver::class)) {
             $noProfile = (int) $pdo->query(
                 "SELECT COUNT(*) FROM `images` WHERE `storage_profile_id` IS NULL"
             )->fetchColumn();
-            $urlLeft = (int) $pdo->query(
-                "SELECT COUNT(*) FROM `images` WHERE `url` IS NOT NULL AND `url` <> ''"
-            )->fetchColumn();
+            // 2026-12-01 起自迁移会删除 images.url；老库未升级时仍有该列。
+            $hasUrlColumn = (int) $pdo->query(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS"
+                . " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'images' AND COLUMN_NAME = 'url'"
+            )->fetchColumn() > 0;
+            $urlLeft = $hasUrlColumn
+                ? (int) $pdo->query(
+                    "SELECT COUNT(*) FROM `images` WHERE `url` IS NOT NULL AND `url` <> ''"
+                )->fetchColumn()
+                : 0;
             if ($noProfile === 0 && $urlLeft === 0) {
-                check('Legacy data migration', true, '无历史兼容数据残留');
+                check('Legacy data migration', true,
+                    $hasUrlColumn ? '无历史兼容数据残留' : 'url 列已移除，无历史兼容数据残留');
             } else {
                 check('Legacy data migration', false,
-                    "{$noProfile} 张缺存储实例归属、{$urlLeft} 行残留 url —— "
-                    . '运行 php cli/migrate-to-latest.php --apply'
-                    . '（迁移前这些图片的读取会明确报错）');
+                    implode('；', array_filter([
+                        $noProfile > 0 ? "{$noProfile} 张图缺存储实例归属（这些图读取会报错）" : '',
+                        $urlLeft > 0 ? "{$urlLeft} 行残留 url（历史冗余，可删除该列）" : '',
+                    ])) . ' —— 运行 php cli/migrate-to-latest.php --apply');
             }
         } catch (Throwable $e) {
             check('Legacy data migration', true, '检测失败（忽略）: ' . $e->getMessage(), true);

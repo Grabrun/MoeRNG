@@ -66,7 +66,6 @@ CREATE TABLE IF NOT EXISTS `images` (
     `storage_provider` VARCHAR(16) NOT NULL DEFAULT '',
     -- signed INT，须与 storage_profiles.id 同符号（否则将来加 FK 报 errno 1215）
     `storage_profile_id` INT DEFAULT NULL,
-    `url` VARCHAR(1024) DEFAULT '',
     `mime_type` VARCHAR(64) NOT NULL,
     `file_size` BIGINT NOT NULL DEFAULT 0,
     `file_sha256` CHAR(64) NULL DEFAULT NULL,

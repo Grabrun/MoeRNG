@@ -10,7 +10,7 @@ class Image extends Model
 {
     protected static string $table = 'images';
     protected static array $fillable = [
-        'filename', 'original_name', 'path', 'url', 'mime_type',
+        'filename', 'original_name', 'path', 'mime_type',
         'file_size', 'width', 'height', 'category_id', 'sort_order', 'status',
         'storage', 'storage_provider', 'storage_profile_id',
         'file_sha256',

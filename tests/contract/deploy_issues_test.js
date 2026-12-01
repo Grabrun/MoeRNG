@@ -93,4 +93,28 @@ const extIdx = CTRL.indexOf('if (!in_array($ext, $this->allowedExtensions, true)
 ok(finfoIdx > 0 && extIdx > finfoIdx,
   '先按真实字节判定 MIME，再校验扩展名（双白名单）');
 
+// ---------------------------------------------------------------- 4. url 列
+group('彻底移除 images.url（残留不再由「清空」处理）');
+
+ok(!/'url', 'mime_type'/.test(IMG),
+  'Image::$fillable 不再包含 url（模型层无法写入）');
+
+ok(!/'url' => ''/.test(CTRL),
+  '上传不再构造 url 字段');
+
+ok(!/`url` = ''/.test(CTRL),
+  '转码回写不再触碰 url 列');
+
+ok(!/`url` VARCHAR\(1024\)/.test(read('src/schema.sql')),
+  '新装 schema 不含 url 列');
+
+ok(/private static function dropLegacyUrlColumn/.test(read('src/app/Core/Application.php')),
+  '自迁移包含 dropLegacyUrlColumn');
+
+ok(/information_schema\.COLUMNS[\s\S]{0,200}COLUMN_NAME = 'url'/.test(read('src/app/Core/Application.php')),
+  '删列前先查 information_schema（幂等，列不存在则跳过）');
+
+ok(/COLUMN_NAME = 'url'[\s\S]{0,300}\$urlLeft/.test(SETTING) || /\$hasUrlColumn/.test(SETTING),
+  '健康检查兼容「url 列已被删除」的老/新库');
+
 console.log('\n契约测试: ' + assertions + ' 项断言全部通过');

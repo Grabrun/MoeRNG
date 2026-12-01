@@ -133,7 +133,10 @@ console.log('── 8. 历史变更全覆盖（不只是 MD5）──');
      /StorageProfile::resolveLegacy\(/.test(code));
   ok('resolveLegacy 在模型层实现（脚本不各写一套匹配规则）',
      /public static function resolveLegacy/.test(fs.readFileSync('src/app/Models/StorageProfile.php', 'utf8')));
-  ok('清空历史 url 列', /SET `url` = '' WHERE `url` <> ''/.test(code));
+  // 2026-12-01: url 列已无读取方，清空改为删除列——残留不该靠反复清，而该彻底消失。
+  ok('删除历史 url 列（而非反复清空）',
+     /ALTER TABLE `images` DROP COLUMN `url`/.test(code)
+     && !/UPDATE `images` SET `url` = ''/.test(code));
   ok('写入 schema_version（避免部署后再跑一遍全量迁移）',
      /Setting::set\('schema_version'/.test(code));
   ok('清掉 migration_last_error 残留', /Setting::set\('migration_last_error', ''\)/.test(code));
@@ -141,7 +144,7 @@ console.log('── 8. 历史变更全覆盖（不只是 MD5）──');
      /'audit_logs', 'content_hashes', 'api_stats', 'visit_stats'/.test(code));
   ok('终态校验覆盖列/索引/归属/url/status/覆盖率',
      /缺列 \{\$table\}/.test(code) && /缺索引 \{\$table\}/.test(code)
-     && /仍缺 storage_profile_id/.test(code) && /url 未清空/.test(code)
+     && /仍缺 storage_profile_id/.test(code) && /images\.url 列仍存在/.test(code)
      && /status 非 active/.test(code) && /有哈希但未进索引/.test(code));
   ok('明文 API Key 单独提示（不塞进通用迁移，避免误生成新 key）',
      /migrate-apikey-hash\.php --apply/.test(code) && !/key_prefix/.test(code));

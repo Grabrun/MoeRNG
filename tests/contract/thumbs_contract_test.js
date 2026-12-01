@@ -101,9 +101,10 @@ ok('每档使用 Image::thumbKey（key 单一来源）', /Image::thumbKey\(\$siz
 
 console.log('── 6. 落库与判据 ──');
 // 2026-11-04: 三处状态写入合并为 writeThumbMetaState()，SQL 由 SET 片段拼装，
-// 故断言落在片段内容上（语义不变：url/thumb_path/thumbs/thumb_bytes 同批写入）。
+// 故断言落在片段内容上（语义不变：thumb_path/thumbs/thumb_bytes 同批写入）。
+// 2026-12-01: images.url 列已删除，片段里不再有 url。
 ok('processQueue 写 thumbs 列',
-   /'`url` = \?', '`thumb_path` = \?', '`thumbs` = \?', '`thumb_bytes` = \?'/.test(ctrl));
+   /'`thumb_path` = \?', '`thumbs` = \?', '`thumb_bytes` = \?'/.test(ctrl));
 ok('backfill 用 COALESCE 保护已有 thumb_path', /`thumb_path` = COALESCE\(\?, `thumb_path`\)/.test(ctrl));
 ok('★ backfill 判据来自单一来源：$targetCond 按 scope 取 thumbMetaPendingSql / thumbMetaRetryableSql',
    /\$targetCond = \$isRetry/.test(ctrl)
@@ -157,7 +158,7 @@ ok('$gen 在 try 外声明（catch 可用）', (ctrl.match(/\$gen = null;/g) || 
    'got ' + (ctrl.match(/\$gen = null;/g) || []).length);
 {
   const pq = ctrl.slice(ctrl.indexOf('public function processQueue'));
-  const iUpload = pq.indexOf('$url = $storage->upload($incomingFile');
+  const iUpload = pq.indexOf('$storage->upload($incomingFile');
   const iGen = pq.indexOf('$gen = $this->makeThumbnails');
   ok('processQueue 先传原图后生成缩略图（失败快、不产生临时文件）',
      iUpload > -1 && iGen > -1 && iUpload < iGen, `upload@${iUpload} gen@${iGen}`);
@@ -232,7 +233,7 @@ ok('★ 只记**上传成功**档的字节数（失败档的对象不存在，�
      // processing_state 由 writeThumbMetaState() 统一追加，故两处只需带 thumb_bytes 片段
      /\$this->writeThumbMetaState\(/.test(ctrl)
      && /\$setFragments\[\] = '`processing_state` = \?';/.test(ctrl)
-     && /'`url` = \?', '`thumb_path` = \?', '`thumbs` = \?', '`thumb_bytes` = \?'/.test(ctrl)
+     && /'`thumb_path` = \?', '`thumbs` = \?', '`thumb_bytes` = \?'/.test(ctrl)
      && /'`thumb_path` = COALESCE\(\?, `thumb_path`\)', '`thumbs` = \?', '`thumb_bytes` = \?'/.test(ctrl));
   ok('总开关关闭时字节数同样留空（这些行仍属「待补全」，与 thumbs 一致）',
      ctrl.includes("$genReason === 'disabled' ? '' : \\App\\Models\\Image::encodeThumbBytes($thumbUp['bytes'])"));

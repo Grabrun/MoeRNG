@@ -596,9 +596,17 @@ class SettingController extends Controller
             $noProfile = (int) $pdo->query(
                 "SELECT COUNT(*) FROM `images` WHERE `storage_profile_id` IS NULL"
             )->fetchColumn();
-            $urlLeft = (int) $pdo->query(
-                "SELECT COUNT(*) FROM `images` WHERE `url` IS NOT NULL AND `url` <> ''"
-            )->fetchColumn();
+            // 2026-12-01 起自迁移会删除 images.url（已无读取方）；未升级的老库仍有该列，
+            // 直接查会因 Unknown column 让整个检查项退化成「检测失败」。
+            $hasUrlColumn = (int) $pdo->query(
+                "SELECT COUNT(*) FROM information_schema.COLUMNS"
+                . " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'images' AND COLUMN_NAME = 'url'"
+            )->fetchColumn() > 0;
+            $urlLeft = $hasUrlColumn
+                ? (int) $pdo->query(
+                    "SELECT COUNT(*) FROM `images` WHERE `url` IS NOT NULL AND `url` <> ''"
+                )->fetchColumn()
+                : 0;
             $checks['legacy_refs'] = [
                 'ok' => $noProfile === 0 && $urlLeft === 0,
                 // 两种残留的后果完全不同，必须分开说：缺实例会让读取报错，
@@ -743,14 +751,21 @@ class SettingController extends Controller
             }
 
             // 历史残留：url 列已无读取方（一律按存储实例解析路径），清空纯属去冗余。
+            // 自迁移可能会先一步删掉该列，所以先确认它还在。
             $legacy = $checks['legacy_refs']['extra'] ?? [];
             $urlLeft = (int) ($legacy['url_left'] ?? 0);
             $noProfile = (int) ($legacy['no_profile'] ?? 0);
             if ($urlLeft > 0) {
-                $clearedRows = (int) $pdo->exec("UPDATE `images` SET `url` = '' WHERE `url` <> ''");
-                if ($clearedRows > 0) {
-                    $deletedRows += $clearedRows;
-                    $applied++;
+                $hasUrl = (int) $pdo->query(
+                    "SELECT COUNT(*) FROM information_schema.COLUMNS"
+                    . " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'images' AND COLUMN_NAME = 'url'"
+                )->fetchColumn() > 0;
+                if ($hasUrl) {
+                    $clearedRows = (int) $pdo->exec("UPDATE `images` SET `url` = '' WHERE `url` <> ''");
+                    if ($clearedRows > 0) {
+                        $deletedRows += $clearedRows;
+                        $applied++;
+                    }
                 }
             }
             if ($noProfile > 0) {

@@ -217,12 +217,26 @@ if ($unmatched !== []) {
     echo '    ⚠ 这些行没有可匹配的存储实例：到「存储管理」补建实例后重跑，或删除这些图片记录。' . PHP_EOL;
 }
 
-// 2.2 url 列已无意义（读取一律按存储实例解析）
-$urlLeft = (int) $q("SELECT COUNT(*) FROM `images` WHERE `url` IS NOT NULL AND `url` <> ''")->fetchColumn();
-printf("    残留 url: %d 行%s", $urlLeft, PHP_EOL);
-if ($apply && $urlLeft > 0) {
-    $cleared = (int) $pdo->exec("UPDATE `images` SET `url` = '' WHERE `url` <> ''");
-    printf("    → 已清空 %d 行%s", $cleared, PHP_EOL);
+// 2.2 url 列已无意义（读取一律按存储实例解析），2.3 起直接删除，彻底消除残留
+$hasUrlCol = (int) $q(
+    "SELECT COUNT(*) FROM information_schema.COLUMNS"
+    . " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'images' AND COLUMN_NAME = 'url'"
+)->fetchColumn() > 0;
+if ($hasUrlCol) {
+    $urlLeft = (int) $q("SELECT COUNT(*) FROM `images` WHERE `url` IS NOT NULL AND `url` <> ''")->fetchColumn();
+    printf("    images.url 列仍存在，残留 %d 行%s", $urlLeft, PHP_EOL);
+    if ($apply) {
+        try {
+            $pdo->exec('ALTER TABLE `images` DROP COLUMN `url`');
+            echo '    → 已删除 images.url 列' . PHP_EOL;
+        } catch (\Throwable $e) {
+            printf("    → 删除失败（可忽略，列留着只是冗余）：%s%s", $e->getMessage(), PHP_EOL);
+        }
+    } else {
+        echo '    → 加 --apply 将删除该列' . PHP_EOL;
+    }
+} else {
+    echo '    images.url 列已移除' . PHP_EOL;
 }
 
 // ── 3. 内容哈希回填 ────────────────────────────────────────────────────────
@@ -491,9 +505,12 @@ $noProfileLeft = (int) $q('SELECT COUNT(*) FROM `images` WHERE `storage_profile_
 if ($noProfileLeft > 0) {
     $problems[] = "{$noProfileLeft} 张图仍缺 storage_profile_id";
 }
-$urlLeft = (int) $q("SELECT COUNT(*) FROM `images` WHERE `url` IS NOT NULL AND `url` <> ''")->fetchColumn();
-if ($urlLeft > 0) {
-    $problems[] = "{$urlLeft} 行 url 未清空";
+$hasUrlColEnd = (int) $q(
+    "SELECT COUNT(*) FROM information_schema.COLUMNS"
+    . " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'images' AND COLUMN_NAME = 'url'"
+)->fetchColumn() > 0;
+if ($hasUrlColEnd) {
+    $problems[] = 'images.url 列仍存在（无读取方，可用 --apply 删除）';
 }
 $deadStatus = 0;
 try {

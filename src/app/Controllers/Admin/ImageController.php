@@ -943,7 +943,8 @@ class ImageController extends Controller
 
                     $mime = (string) ($row['mime_type'] ?? '');
 
-                    $url = $storage->upload($incomingFile, $path, $mime);
+                    // 只需要「上传成功」这个事实；访问地址一律按 storage_profile_id + path 实时解析。
+                    $storage->upload($incomingFile, $path, $mime);
                     $uploadedKeys[] = $path;
 
                     $gen = $this->makeThumbnails($incomingFile, $mime, $path);
@@ -973,8 +974,8 @@ class ImageController extends Controller
                         $id,
                         null,
                         \App\Models\Image::deriveThumbMeta($thumbsValue, (string) $thumbPath, $thumbBytesValue),
-                        ['`url` = ?', '`thumb_path` = ?', '`thumbs` = ?', '`thumb_bytes` = ?', "`process_status` = 'done'", '`process_error` = NULL'],
-                        [$url, $thumbPath, $thumbsValue, $thumbBytesValue],
+                        ['`thumb_path` = ?', '`thumbs` = ?', '`thumb_bytes` = ?', "`process_status` = 'done'", '`process_error` = NULL'],
+                        [$thumbPath, $thumbsValue, $thumbBytesValue],
                         "AND `process_status` = 'processing'"
                     );
 
@@ -1669,7 +1670,7 @@ class ImageController extends Controller
 
                 $upd = $pdo->prepare(
                     "UPDATE `images` SET `path` = ?, `filename` = ?, `mime_type` = 'image/webp',"
-                    . " `file_size` = ?, `file_sha256` = ?, `url` = ''{$dimSql} WHERE `id` = ?"
+                    . " `file_size` = ?, `file_sha256` = ?{$dimSql} WHERE `id` = ?"
                 );
                 $updParams = [
                     $newPath,
@@ -2355,7 +2356,6 @@ class ImageController extends Controller
                     'filename' => basename($remotePath),
                     'original_name' => $originalName,
                     'path' => $remotePath,
-                    'url' => '',
                     'mime_type' => $detectedMime,
                     'file_size' => $fileSize,
                     'file_sha256' => $dstSha256,
