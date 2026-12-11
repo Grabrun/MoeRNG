@@ -74,10 +74,15 @@ ok('两条流各取一半（12 横 + 12 竖）', /intdiv\(self::GALLERY_PAGE_SIZ
 ok('横竖各用自家游标取数',
    /feedPage\(\$cursorPc, \$originPc, \$half, 'pc'\)/.test(HOME)
    && /feedPage\(\$cursorPe, \$originPe, \$half, 'pe'\)/.test(HOME));
-ok('交错按「剩余数量」加权，而不是固定权重（固定权重会把同朝向堆到页尾）',
-   /random_int\(1, \$leftA \+ \$leftB\) <= \$leftA/.test(HOME));
-ok('连排上限 2（同朝向连出两张就强制换边）',
-   /\$runA >= 2/.test(HOME) && /\$runB >= 2/.test(HOME));
+// 节奏要求：均匀底色 + 局部错落 —— 既不是随机游走（会连出一串同朝向），
+// 也不是严格一横一竖（太机械）。做法是先按比例铺匀，再随机交换少量相邻卡片。
+ok('先按比例均匀铺开（Bresenham 式间隔）',
+   /round\(\(\$k \+ 1\) \* \$na \/ \$total\)/.test(HOME));
+ok('再随机交换相邻卡片，打散「依次」感', /random_int\(0, \$total - 2\)/.test(HOME));
+ok('同朝向不换、同位置只换一次', /isset\(\$tried\[\$k\]\) \|\| \$side\[\$k\] === \$side\[\$k \+ 1\]/.test(HOME));
+ok('交换后拼出三连就撤销（同高度不堆成一片）', /\$triple = true/.test(HOME));
+ok('开头朝向随机（每页首张不会总是横图）', /random_int\(0, 1\) === 1/.test(HOME));
+ok('单边为空直接返回另一边（不交错出半页）', /if \(\$na === 0 \|\| \$nb === 0\)/.test(HOME));
 ok('某一边取不到图时整页退回另一边（单朝向的库不会只出半页）',
    /if \(\$pc\['images'\] === \[\] \|\| \$pe\['images'\] === \[\]\)/.test(HOME));
 ok('has_more 取两条流之或', /'has_more' => \$pc\['has_more'\] \|\| \$pe\['has_more'\]/.test(HOME));

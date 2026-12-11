@@ -133,34 +133,71 @@ class HomeController extends Controller
     /**
      * 逐张交错两串卡片。
      *
-     * 不写死「一横一竖」：四列布局里会排出肉眼可见的棋盘格。
-     * 也不用固定权重（比如 6:4）：某一侧会先耗尽，页尾一口气全是同朝向，
-     * 等于把刚修掉的「整页齐平」挪到页面底部。
-     * 这里按「剩余数量」加权，比例随消耗自动收敛；再加上连排上限 2，
-     * 任何一段都不会出现一长串同朝向。两侧数量不等时余量也只会留在最尾。
+     * 目标不是「完全随机」，也不是「一横一竖」的固定次序，而是节奏均匀 + 局部错落：
+     *   1. 先按数量比例铺出均匀间隔（Bresenham 式）。平均分布是底色 ——
+     *      纯随机游走会长出一段段连续同朝向，看着像卡住了；
+     *   2. 再随机交换若干对相邻卡片，把「依次」的机械感打散。
+     *      一次交换最多产生两个两连，交换次数取总数的六分之一（24 张约 4 次），
+     *      实测约每五个相邻位置里留一对同朝向 —— 既不成规律，也不扎堆。
+     * 数量不等时（某一侧先取完），余量会被均匀撒在最前面，不会堆在页尾。
      */
     private static function interleave(array $a, array $b): array
     {
         $na = count($a);
         $nb = count($b);
-        $i = 0;
-        $j = 0;
-        $runA = 0;
-        $runB = 0;
-        $out = [];
-        while ($i < $na || $j < $nb) {
-            $leftA = $na - $i;
-            $leftB = $nb - $j;
-            if ($leftA === 0) { $takeA = false; }
-            elseif ($leftB === 0) { $takeA = true; }
-            elseif ($runA >= 2) { $takeA = false; }   // A 已连出两张，强制换边
-            elseif ($runB >= 2) { $takeA = true; }
-            else { $takeA = random_int(1, $leftA + $leftB) <= $leftA; }
-
-            if ($takeA) { $out[] = $a[$i++]; $runA++; $runB = 0; }
-            else { $out[] = $b[$j++]; $runB++; $runA = 0; }
+        if ($na === 0 || $nb === 0) {
+            return $na === 0 ? $b : $a;
         }
-        return $out;
+        // 谁先开头也随机：不然每页第一张永远是横图（round(0.5) 恒进位的副作用）
+        if (random_int(0, 1) === 1) {
+            [$a, $b] = [$b, $a];
+            [$na, $nb] = [$nb, $na];
+        }
+
+        $total = $na + $nb;
+        $items = [];
+        $side = [];
+        $iA = 0;
+        $iB = 0;
+        for ($k = 0; $k < $total; $k++) {
+            // 第 k 步为止，A 应累计出 round((k+1) * na / total) 张
+            $needA = (int) round(($k + 1) * $na / $total);
+            if ($iB >= $nb || ($iA < $na && $iA < $needA)) {
+                $items[] = $a[$iA];
+                $side[] = 0;
+                $iA++;
+            } else {
+                $items[] = $b[$iB];
+                $side[] = 1;
+                $iB++;
+            }
+        }
+
+        // 相邻交换打散节奏：同朝向的一对交换没有意义，跳过；每个位置只换一次。
+        // 交换后若拼出三连就撤销 —— 三张同朝向挨着会让同一高度堆成一片。
+        $swaps = max(2, intdiv($total, 6));
+        $tried = [];
+        for ($s = 0; $s < $swaps; $s++) {
+            $k = random_int(0, $total - 2);
+            if (isset($tried[$k]) || $side[$k] === $side[$k + 1]) { continue; }
+            $tried[$k] = true;
+
+            [$side[$k], $side[$k + 1]] = [$side[$k + 1], $side[$k]];
+            $triple = false;
+            for ($q = max(0, $k - 2); $q <= min($total - 3, $k + 1); $q++) {
+                if ($side[$q] === $side[$q + 1] && $side[$q] === $side[$q + 2]) {
+                    $triple = true;
+                    break;
+                }
+            }
+            if ($triple) {
+                [$side[$k], $side[$k + 1]] = [$side[$k + 1], $side[$k]];
+                continue;
+            }
+            [$items[$k], $items[$k + 1]] = [$items[$k + 1], $items[$k]];
+        }
+
+        return $items;
     }
 
     public function gallery(Request $request): void
