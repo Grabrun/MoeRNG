@@ -146,18 +146,24 @@ if (document.readyState === 'loading') {
         });
     });
 
-    // 小屏移除 open 让汉堡可展开；桌面需要 open 才显示链接
+    // 导航靠 <details> 的 open 状态决定链接是否可见：桌面 summary 是 display:none，
+    // 用户没法自己展开，所以必须由脚本把 open 置上；小屏相反，要收起汉堡才能点开。
+    // 两个方向都要同步。早期版本只在「进入小屏」时移除 open，于是 devtools 里
+    // 桌面→移动→桌面 之后 details 仍处于关闭态：关闭的 <details> 内容由 UA 决定不渲染，
+    // CSS 里写的 .site-nav-links { display: flex } 也救不回来 —— 表现为整条导航消失。
     var menu = document.querySelector('.site-nav-menu');
     if (!menu) return;
-    var sync = function () { menu.removeAttribute('open'); };
-    if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) {
-        sync();
+    var mq = window.matchMedia ? window.matchMedia('(max-width: 768px)') : null;
+    var sync = function () {
+        if (mq && mq.matches) menu.removeAttribute('open');
+        else menu.setAttribute('open', '');
+    };
+    sync();
+    // 用 matchMedia 的 change 而不是 resize：断点才触发一次，且 devtools 切换设备时同样会触发
+    if (mq) {
+        if (mq.addEventListener) mq.addEventListener('change', sync);
+        else if (mq.addListener) mq.addListener(sync);
     }
-    window.addEventListener('resize', function () {
-        if (window.matchMedia && window.matchMedia('(max-width: 768px)').matches) {
-            sync();
-        }
-    });
 })();
 
 // ── 共享 UI 工具（app.js / front.js 不再各存一份）────────────────────────────

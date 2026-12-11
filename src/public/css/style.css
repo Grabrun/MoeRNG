@@ -259,7 +259,7 @@ tr:hover td { background: rgba(255,255,255,0.02); }
 .pagination a:hover { border-color: var(--primary); color: var(--primary); transform: translateY(-1px); }
 .pagination .active { background: var(--primary); color: #fff; border-color: var(--primary); }
 
-/* 瀑布流：flex 列 + JS 把新卡片放进最短的列。
+/* 瀑布流：grid 定列 + JS 把新卡片放进最短的列。
    不用 CSS columns —— 容器追加内容时浏览器会重新平衡所有已显示的列，滚动位置会跳，
    无限加载下表现为每加载一批整页"抖"一下。也不用 grid masonry（浏览器未实现）。
    卡片高度由图片真实比例决定（img 的 width/height 属性预先占位），JS 不必等图片加载。 */
@@ -270,6 +270,15 @@ tr:hover td { background: rgba(255,255,255,0.02); }
 @media (min-width: 640px) { .gallery-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; } }
 @media (min-width: 1024px) { .gallery-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px; } }
 .gallery-col { min-width: 0; }
+/* 列起始错落：图库里一批图往往同尺寸（同一批上传），光靠真实高度差会排成齐平的行，
+   看着还是网格。给列加不同的顶部留白后，列与列始终不在同一水平线上，底边自然参差。
+   偏移量按卡片高度的两成取，太小（个位数像素）在长卡片上看不出来。
+   用 padding 而不是 margin：列高含 padding，JS 的贪心分列会把这份偏移一起算进去。 */
+.gallery-col-2 { padding-top: 44px; }
+.gallery-col-3 { padding-top: 16px; }
+.gallery-col-4 { padding-top: 60px; }
+/* 两列时只有一列能错开，差值略收（卡片本身也更矮） */
+@media (max-width: 639px) { .gallery-col-2 { padding-top: 36px; } }
 /* 列内用 block 流而非 flex column：同样避免百分比宽度退化。间距用相邻兄弟的 margin-top 补，
    末张不会多出空白（grid 的 row-gap 管不了列内）。 */
 .gallery-col > .gallery-card { width: 100%; }

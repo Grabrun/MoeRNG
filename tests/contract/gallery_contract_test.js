@@ -110,6 +110,9 @@ ok('断点 2 / 3 / 4 列',
    && /min-width: 640px\)'\)\.matches\) return 3/.test(JS));
 ok('列数不变时不重排（resize 只重建必要的那次）',
    /if \(cols\.length === n\) return cols;/.test(JS));
+ok('列带序号类（错落起始交给 CSS，不写内联 style）',
+   /col\.className = 'gallery-col gallery-col-' \+ \(i \+ 1\)/.test(JS)
+   && !/col\.style\.paddingTop/.test(JS));
 ok('无限加载用 IntersectionObserver', /new IntersectionObserver\(/.test(JS) && /observer\.observe\(sentinel\)/.test(JS));
 ok('请求 /gallery/more 并带游标与起点', /'\/gallery\/more\?cursor='/.test(JS) && /fetchPage\(grid\.dataset\.cursor/.test(JS));
 ok('加载中不重复请求', /if \(loading \|\| grid\.dataset\.hasMore !== '1'\) return;/.test(JS));
@@ -127,6 +130,16 @@ ok('瀑布流用 grid 轨道定列宽（不是 columns，也不是 flex）',
 ok('列可收缩，卡片撑满列宽（min-width: 0 + width: 100%）',
    /\.gallery-col \{ min-width: 0; \}/.test(CSS)
    && /\.gallery-col > \.gallery-card \{ width: 100%; \}/.test(CSS));
+// 2026-12-11：图库几乎全是横图（比例 1.4~2.2），只靠真实高度差会排成齐平的行。
+// 给列不同的顶部留白，列与列始终错开，才有瀑布流的参差感。
+ok('列起始错落（2/3/4 列顶部留白各不相同）',
+   /\.gallery-col-2 \{ padding-top: 44px; \}/.test(CSS)
+   && /\.gallery-col-3 \{ padding-top: 16px; \}/.test(CSS)
+   && /\.gallery-col-4 \{ padding-top: 60px; \}/.test(CSS));
+ok('两列时错落差值加强（只有一列能错开）',
+   /@media \(max-width: 639px\) \{ \.gallery-col-2 \{ padding-top: 36px; \} \}/.test(CSS));
+ok('错落用 padding（列高含 padding，贪心估算会算进去），不用 margin',
+   !/\.gallery-col-2 \{ margin-top/.test(CSS));
 ok('缩略图按真实比例（height:auto，不裁切）',
    /\.gallery-thumb img \{ display: block; width: 100%; height: auto; \}/.test(CSS)
    && !/\.gallery-thumb img \{[^}]*object-fit: cover/.test(CSS));

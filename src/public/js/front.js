@@ -223,7 +223,9 @@ function initGalleryStream() {
         const cols = [];
         for (let i = 0; i < n; i++) {
             const col = document.createElement('div');
-            col.className = 'gallery-col';
+            // 列序号给 CSS 的错落起始留白用（.gallery-col-2/3/4 的 padding-top）。
+            // 不能写内联 style：CSP 没有 unsafe-inline，style 属性会被静默丢弃。
+            col.className = 'gallery-col gallery-col-' + (i + 1);
             grid.appendChild(col);
             cols.push(col);
         }
