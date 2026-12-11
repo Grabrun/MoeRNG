@@ -92,11 +92,89 @@ class HomeController extends Controller
     /** 图库每次取多少张。24 在 4 列下正好铺满 6 屏高左右，够首屏也够一次翻页。 */
     private const GALLERY_PAGE_SIZE = 24;
 
+    /**
+     * 图库取一页：横图与竖图各取一半，再逐张交错。
+     *
+     * 为什么必须分两条流：上传是成批的，同一批朝向一致，而 feedPage 按主键顺序走，
+     * 单条游标取到的 24 张必然同朝向 —— 混排只能靠两条独立游标的流。
+     * 某一边完全取不到图时（库里只有一种朝向）整页退回另一边，
+     * 否则新站只会出现半页，看起来像丢图。
+     *
+     * @return array{images: array<int, Image>, pc: array, pe: array, has_more: bool}
+     */
+    private static function mixedFeed(?int $cursorPc, ?int $originPc, ?int $cursorPe, ?int $originPe): array
+    {
+        $half = intdiv(self::GALLERY_PAGE_SIZE, 2);
+        $pc = Image::feedPage($cursorPc, $originPc, $half, 'pc');
+        $pe = Image::feedPage($cursorPe, $originPe, $half, 'pe');
+
+        if ($pc['images'] === [] || $pe['images'] === []) {
+            $only = $pc['images'] === [] ? 'pe' : 'pc';
+            $full = Image::feedPage(
+                $only === 'pc' ? $cursorPc : $cursorPe,
+                $only === 'pc' ? $originPc : $originPe,
+                self::GALLERY_PAGE_SIZE,
+                $only
+            );
+            $images = $full['images'];
+            if ($only === 'pc') { $pc = $full; } else { $pe = $full; }
+        } else {
+            $images = self::interleave($pc['images'], $pe['images']);
+        }
+
+        return [
+            'images'   => $images,
+            'pc'       => $pc,
+            'pe'       => $pe,
+            'has_more' => $pc['has_more'] || $pe['has_more'],
+        ];
+    }
+
+    /**
+     * 逐张交错两串卡片。
+     *
+     * 不写死「一横一竖」：四列布局里会排出肉眼可见的棋盘格。
+     * 也不用固定权重（比如 6:4）：某一侧会先耗尽，页尾一口气全是同朝向，
+     * 等于把刚修掉的「整页齐平」挪到页面底部。
+     * 这里按「剩余数量」加权，比例随消耗自动收敛；再加上连排上限 2，
+     * 任何一段都不会出现一长串同朝向。两侧数量不等时余量也只会留在最尾。
+     */
+    private static function interleave(array $a, array $b): array
+    {
+        $na = count($a);
+        $nb = count($b);
+        $i = 0;
+        $j = 0;
+        $runA = 0;
+        $runB = 0;
+        $out = [];
+        while ($i < $na || $j < $nb) {
+            $leftA = $na - $i;
+            $leftB = $nb - $j;
+            if ($leftA === 0) { $takeA = false; }
+            elseif ($leftB === 0) { $takeA = true; }
+            elseif ($runA >= 2) { $takeA = false; }   // A 已连出两张，强制换边
+            elseif ($runB >= 2) { $takeA = true; }
+            else { $takeA = random_int(1, $leftA + $leftB) <= $leftA; }
+
+            if ($takeA) { $out[] = $a[$i++]; $runA++; $runB = 0; }
+            else { $out[] = $b[$j++]; $runB++; $runA = 0; }
+        }
+        return $out;
+    }
+
     public function gallery(Request $request): void
     {
-        $feed = ['images' => [], 'next_cursor' => null, 'has_more' => false];
+        $images = [];
+        $pc = ['next_cursor' => null, 'origin' => 0];
+        $pe = ['next_cursor' => null, 'origin' => 0];
+        $hasMore = false;
         try {
-            $feed = Image::feedPage(null, null, self::GALLERY_PAGE_SIZE);
+            $feed = self::mixedFeed(null, null, null, null);
+            $images = $feed['images'];
+            $pc = $feed['pc'];
+            $pe = $feed['pe'];
+            $hasMore = $feed['has_more'];
         } catch (\Throwable $e) {
             // 图库降级为空态是产品决定；但必须留痕，否则故障看起来像「站点没图」。
             error_log('[MoeRNG] 图库渲染失败，已降级为空态：' . $e->getMessage());
@@ -105,10 +183,13 @@ class HomeController extends Controller
         $this->render('gallery', $this->frontData() + [
             'activePage' => 'gallery',
             'pageTitle' => '图库 - ' . Config::get('settings.site_name', 'MoeRNG'),
-            'images' => $feed['images'],
-            'nextCursor' => $feed['next_cursor'],
-            'hasMore' => $feed['has_more'],
-            'origin' => $feed['origin'] ?? 0,
+            'images' => $images,
+            // 两组游标各走各的：横图与竖图是两条独立的流，合成一组就混不起来了
+            'cursorPc' => $pc['next_cursor'],
+            'originPc' => $pc['origin'] ?? 0,
+            'cursorPe' => $pe['next_cursor'],
+            'originPe' => $pe['origin'] ?? 0,
+            'hasMore' => $hasMore,
         ]);
     }
 
@@ -120,14 +201,17 @@ class HomeController extends Controller
      */
     public function galleryMore(Request $request): void
     {
-        $cursor = (int) $request->input('cursor', 0);
-        $origin = (int) $request->input('origin', 0);
+        $cursorPc = (int) $request->input('cursor_pc', 0);
+        $originPc = (int) $request->input('origin_pc', 0);
+        $cursorPe = (int) $request->input('cursor_pe', 0);
+        $originPe = (int) $request->input('origin_pe', 0);
 
         try {
-            $feed = Image::feedPage(
-                $cursor > 0 ? $cursor : null,
-                $origin > 0 ? $origin : null,
-                self::GALLERY_PAGE_SIZE
+            $feed = self::mixedFeed(
+                $cursorPc > 0 ? $cursorPc : null,
+                $originPc > 0 ? $originPc : null,
+                $cursorPe > 0 ? $cursorPe : null,
+                $originPe > 0 ? $originPe : null
             );
         } catch (\Throwable $e) {
             error_log('[MoeRNG] 图库翻页失败：' . $e->getMessage());
@@ -144,10 +228,12 @@ class HomeController extends Controller
         header('Cache-Control: no-store');
         (new \App\Core\Response())->json([
             'html' => $html,
-            'next_cursor' => $feed['next_cursor'],
+            // 两组游标都要原样回传：少带一组，下次就会从随机起点重新开始
+            'next_cursor_pc' => $feed['pc']['next_cursor'],
+            'origin_pc' => $feed['pc']['origin'],
+            'next_cursor_pe' => $feed['pe']['next_cursor'],
+            'origin_pe' => $feed['pe']['origin'],
             'has_more' => $feed['has_more'],
-            // 起点要回传：翻页与回绕都以它为界，前端不带回来就会换一段重新开始
-            'origin' => $feed['origin'],
         ]);
     }
 

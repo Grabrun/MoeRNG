@@ -477,10 +477,13 @@ class Image extends Model
      * @param int|null $origin 本轮随机起点；null = 现在抽一个
      * @return array{images: array<int, self>, next_cursor: int|null, has_more: bool, origin: int}
      */
-    public static function feedPage(?int $cursor = null, ?int $origin = null, int $limit = 24): array
+    public static function feedPage(?int $cursor = null, ?int $origin = null, int $limit = 24, ?string $orientation = null): array
     {
         $limit = max(1, min(48, $limit));
-        $where = "`status` = 'active' AND `process_status` = 'done'";
+        // 朝向条件与 random() 用同一份口径（orientationSql 只认白名单），不拼用户输入。
+        // 图库按两条流各取一半再交错：库存里横竖图是分成交替批上传的，单个游标
+        // 走到的 24 张必然同朝向，只有分成两条流才可能混排。
+        $where = "`status` = 'active' AND `process_status` = 'done'" . self::orientationSql($orientation);
 
         $pdo = Database::getInstance();
         $range = $pdo->query("SELECT MIN(`id`) AS lo, MAX(`id`) AS hi FROM `images` WHERE {$where}")

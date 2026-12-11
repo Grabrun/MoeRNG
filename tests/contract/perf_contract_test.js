@@ -140,11 +140,14 @@ console.log('\n── 5. 数据库索引（列表/随机查询依赖）──');
   ok('images 有 process_status 索引（队列查询）', /ADD INDEX `idx_process_status`/.test(APP));
   ok('images 有 category_id / status / sort 索引（schema.sql）',
      /INDEX `idx_category`/.test(read('src/schema.sql')) && /INDEX `idx_status`/.test(read('src/schema.sql')));
-  // 2026-12-11: 图库改为「随机起点 + 主键游标」的无限加载，
-  // 取样只剩首屏一次 feedPage，翻页由 /gallery/more 按 id 游标继续。
-  ok('图库只在一处取首屏（feedPage，无逐分类查询）',
-     (HOME.match(/Image::feedPage\(/g) || []).length === 2,
+  // 2026-12-11: 图库改为「随机起点 + 主键游标」的无限加载；同日再改为横/竖两条流混排，
+  // 取样集中在 private mixedFeed()（横、竖各一次 + 单朝向兜底一次），首屏与翻页都只调它。
+  ok('图库取数只集中在 mixedFeed（3 处 feedPage：横 / 竖 / 兜底），不逐分类循环',
+     (HOME.match(/Image::feedPage\(/g) || []).length === 3,
      (HOME.match(/Image::feedPage\(/g) || []).length + ' 处');
+  ok('首屏与翻页都不自己查库，只调 mixedFeed',
+     /public function gallery\([\s\S]{0,800}self::mixedFeed\(/.test(HOME)
+     && /public function galleryMore\([\s\S]{0,800}self::mixedFeed\(/.test(HOME));
   ok('图库取数不再逐分类循环（galleryBatch 已移除）',
      !/galleryBatch/.test(HOME) && !/galleryBatch/.test(IMG));
 }

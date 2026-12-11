@@ -22,8 +22,10 @@
             </div>
             <?php else: ?>
             <div class="gallery-grid" id="gallery-grid"
-                 data-cursor="<?= (int) $nextCursor ?>"
-                 data-origin="<?= (int) $origin ?>"
+                 data-cursor-pc="<?= (int) $cursorPc ?>"
+                 data-origin-pc="<?= (int) $originPc ?>"
+                 data-cursor-pe="<?= (int) $cursorPe ?>"
+                 data-origin-pe="<?= (int) $originPe ?>"
                  data-has-more="<?= $hasMore ? '1' : '0' ?>">
                 <?php require __DIR__ . '/partials/gallery_cards.php'; ?>
             </div>

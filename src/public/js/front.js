@@ -223,9 +223,8 @@ function initGalleryStream() {
         const cols = [];
         for (let i = 0; i < n; i++) {
             const col = document.createElement('div');
-            // 列序号给 CSS 的错落起始留白用（.gallery-col-2/3/4 的 padding-top）。
-            // 不能写内联 style：CSP 没有 unsafe-inline，style 属性会被静默丢弃。
-            col.className = 'gallery-col gallery-col-' + (i + 1);
+            // 列本身不带样式差异：错落来自横竖图混排后的真实高度差，不靠人为留白
+            col.className = 'gallery-col';
             grid.appendChild(col);
             cols.push(col);
         }
@@ -277,15 +276,30 @@ function initGalleryStream() {
         return Array.prototype.slice.call(tpl.content.querySelectorAll('.gallery-card'));
     }
 
+    // 横图 / 竖图是两条独立的流，各自带游标与起点；四组值一起读、一起写回
+    function readState() {
+        return {
+            cursorPc: grid.dataset.cursorPc || 0,
+            originPc: grid.dataset.originPc || 0,
+            cursorPe: grid.dataset.cursorPe || 0,
+            originPe: grid.dataset.originPe || 0
+        };
+    }
+
     function applyState(data) {
-        grid.dataset.cursor = String(data.next_cursor || 0);
-        if (data.origin) grid.dataset.origin = String(data.origin);
+        grid.dataset.cursorPc = String(data.next_cursor_pc || 0);
+        grid.dataset.originPc = String(data.origin_pc || 0);
+        grid.dataset.cursorPe = String(data.next_cursor_pe || 0);
+        grid.dataset.originPe = String(data.origin_pe || 0);
         grid.dataset.hasMore = data.has_more ? '1' : '0';
         if (endNote) endNote.classList.toggle('hidden', !!data.has_more);
     }
 
-    async function fetchPage(cursor, origin) {
-        const url = '/gallery/more?cursor=' + encodeURIComponent(cursor) + '&origin=' + encodeURIComponent(origin);
+    async function fetchPage(cursorPc, originPc, cursorPe, originPe) {
+        const url = '/gallery/more?cursor_pc=' + encodeURIComponent(cursorPc)
+            + '&origin_pc=' + encodeURIComponent(originPc)
+            + '&cursor_pe=' + encodeURIComponent(cursorPe)
+            + '&origin_pe=' + encodeURIComponent(originPe);
         const resp = await fetch(url, { cache: 'no-store', headers: { 'X-Requested-With': 'fetch' } });
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         return resp.json();
@@ -294,8 +308,9 @@ function initGalleryStream() {
     async function loadMore() {
         if (loading || grid.dataset.hasMore !== '1') return;
         loading = true;
+        const s = readState();
         try {
-            const data = await fetchPage(grid.dataset.cursor || 0, grid.dataset.origin || 0);
+            const data = await fetchPage(s.cursorPc, s.originPc, s.cursorPe, s.originPe);
             const cards = parseCards(data.html);
             if (cards.length) distribute(ensureColumns(), cards);
             applyState(data);
@@ -316,8 +331,8 @@ function initGalleryStream() {
             btn.disabled = true;
             btn.textContent = '刷新中…';
             try {
-                // cursor=0 让后端重新抽一个随机起点，相当于从图库的另一段开始看
-                const data = await fetchPage(0, 0);
+                // 四条值全填 0：后端会为两条流各抽一个新起点，等于从图库的另一段开始看
+                const data = await fetchPage(0, 0, 0, 0);
                 distribute(buildColumns(columnCount()), parseCards(data.html));
                 applyState(data);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
