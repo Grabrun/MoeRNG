@@ -78,15 +78,17 @@ console.log('\n── 3. 随机取样：主键区间采样（O(log n)，不再 C
   ok('用 MIN/MAX 界定可用 id 区间',
      (IMG.match(/SELECT MIN\(`id`\) AS lo, MAX\(`id`\) AS hi/g) || []).length >= 2);
   ok('随机点由 random_int(lo, hi) 产生',
-     /random_int\(\(int\) \$range\['lo'\], \(int\) \$range\['hi'\]\)/.test(IMG));
+     /\$origin = random_int\(\$lo, \$hi\)/.test(IMG)
+     && /random_int\(\$lo, \$hi\)/.test(IMG));
   ok('单图取样按 id >= 随机值取第一条（主键索引，O(log n)）',
      /AND `id` >= \? ORDER BY `id` ASC LIMIT 1/.test(IMG));
   ok('随机点落在删图空洞里时回绕到区间头（不返回 404）',
      /array_merge\(\$params, \[\$lo\]\)/.test(IMG));
   ok('random() 委托给区间采样（不再自带 COUNT）',
      /self::sampleRowIn\(\$where \. \$cond, \$params\)/.test(IMG));
-  ok('limit 被收敛到 1..60（防注入/防超大查询）', /\$limit = max\(1, min\(60, \$limit\)\);/.test(IMG));
-  ok('并发删除导致取不满时回绕补齐', /if \(count\(\$rows\) < \$limit\)/.test(IMG));
+  ok('limit 被收敛到 1..48（防超大查询）', /\$limit = max\(1, min\(48, \$limit\)\);/.test(IMG));
+  ok('到顶回绕补齐（补 [lo, origin) 段，不重复）',
+     /self::selectFeed\(\$pdo, \$where, \$lo, \$origin/.test(IMG));
   ok('派生索引已就位（idx_pick / idx_pick_cat，迁移与 schema 双写）',
      /ADD INDEX `idx_pick`/.test(APP) && /ADD INDEX `idx_pick_cat`/.test(APP)
      && /INDEX `idx_pick`/.test(read('src/schema.sql')));
@@ -127,7 +129,7 @@ console.log('\n── 4. 前端资源与部署侧（gzip / 长缓存）──');
   ok('样式表带版本戳', /style\.css\?v=<\?= ASSET_VER \?>/.test(fh));
   ok('前台无外部字体/CDN 依赖（避免跨域阻塞）',
      !/fonts\.googleapis|fonts\.gstatic|cdn\.jsdelivr|unpkg\.com/.test(fh));
-  const GALLERY_V = read('src/views/gallery.php') + read('src/views/partials/gallery_sections.php');
+  const GALLERY_V = read('src/views/gallery.php') + read('src/views/partials/gallery_cards.php');
   ok('图库图片懒加载 + 异步解码', /loading="lazy"/.test(GALLERY_V) && /decoding="async"/.test(GALLERY_V));
   ok('脚本置于 body 末尾（非阻塞解析）',
      /<\/main>|<\/div>/.test(read('src/views/partials/front_footer.php')) && /<script src="\/public\/js\/helpers\.js/.test(read('src/views/partials/front_footer.php')));
@@ -138,9 +140,13 @@ console.log('\n── 5. 数据库索引（列表/随机查询依赖）──');
   ok('images 有 process_status 索引（队列查询）', /ADD INDEX `idx_process_status`/.test(APP));
   ok('images 有 category_id / status / sort 索引（schema.sql）',
      /INDEX `idx_category`/.test(read('src/schema.sql')) && /INDEX `idx_status`/.test(read('src/schema.sql')));
-  ok('gallery 页按分类取样（每分类 1 次区间查询，无全量排序）',
-     (HOME.match(/Image::galleryBatch\(/g) || []).length === 2,
-     (HOME.match(/Image::galleryBatch\(/g) || []).length + ' 处');
+  // 2026-12-11: 图库改为「随机起点 + 主键游标」的无限加载，
+  // 取样只剩首屏一次 feedPage，翻页由 /gallery/more 按 id 游标继续。
+  ok('图库只在一处取首屏（feedPage，无逐分类查询）',
+     (HOME.match(/Image::feedPage\(/g) || []).length === 2,
+     (HOME.match(/Image::feedPage\(/g) || []).length + ' 处');
+  ok('图库取数不再逐分类循环（galleryBatch 已移除）',
+     !/galleryBatch/.test(HOME) && !/galleryBatch/.test(IMG));
 }
 
 console.log('\n── 9. v1.5.0-beta.1: 读取路径开销 + 图片 URL 可缓存性 ──');

@@ -1,4 +1,4 @@
-// 图库分组契约：每个分类拆「电脑端 6 张横图 / 移动端 6 张竖图」，并有「换一批」按钮。
+// 图库契约：随机起点 + 主键游标的瀑布流，无限加载，前端按列高贪心分列。
 // 本地无 PHP 运行时，这里锁定源码中的关键决策；任何改动破坏不变量都会失败。
 const fs = require('fs');
 const read = f => fs.readFileSync(f, 'utf8');
@@ -6,7 +6,7 @@ const read = f => fs.readFileSync(f, 'utf8');
 const MODEL = read('src/app/Models/Image.php');
 const HOME = read('src/app/Controllers/HomeController.php');
 const VIEW = read('src/views/gallery.php');
-const PART = read('src/views/partials/gallery_sections.php');
+const PART = read('src/views/partials/gallery_cards.php');
 const JS = read('src/public/js/front.js');
 // 复制按钮的委托实现已收敛到共享层（helpers.js），front.js 不再自带一份。
 const SHARED = read('src/public/js/helpers.js');
@@ -37,64 +37,103 @@ const orient = body(MODEL, 'private static function orientationSql(');
 ok('orientationSql 存在', orient !== '');
 ok('pc = width >= height 且 height > 0', /width`?\s*>=\s*`?height/.test(orient) && /height`?\s*>\s*0/.test(orient));
 ok('pe = height > width', /height`?\s*>\s*`?width/.test(orient));
-ok('两个取数入口共用 orientationSql',
-   /self::orientationSql\(\$device\)/.test(body(MODEL, 'public static function random('))
-   && /self::orientationSql\(\$device\)/.test(body(MODEL, 'public static function randomBatch(')));
 
-console.log('\n── 2. galleryBatch：分组取样 ──');
-const gb = body(MODEL, 'public static function galleryBatch(');
-ok('galleryBatch 存在', gb !== '');
-ok('每栏默认 6 张', /int \$perSide = 6/.test(MODEL));
-ok('先取 4 倍池子再分组（不是两次独立随机）', /perSide \* 4/.test(gb) && /sideOf\(\$img\)/.test(gb));
-// pc 侧不能用 orientationSql('pc')：它排除 height=0 的历史行，而 sideOf() 把这些行归 pc。
-// 补抽必须与首轮分组同口径，否则老图永远补不进图库。
-ok('任一侧不足时补抽：pe 定向查、pc 走无方向 + sideOf 过滤',
-   /\['pc', 'pe'\] as \$side/.test(gb)
-   && /randomBatch\(\$categoryId, \$perSide, 'pe'\)/.test(gb)
-   && /randomBatch\(\$categoryId, \$perSide \* 4\)/.test(gb)
-   && /self::sideOf\(\$img\) !== \$side/.test(gb));
-ok('补抽后剔除跨栏重复（保留竖图）', /isset\(\$sides\['pe'\]\[\$id\]\)/.test(gb));
-ok('返回严格截断到 perSide', (gb.match(/array_slice\(array_values/g) || []).length === 2);
-ok('sideOf：竖图判定需 height > 0', /\(\$h > 0 && \$h > \$w\) \? 'pe' : 'pc'/.test(body(MODEL, 'private static function sideOf(')));
-ok('按 id 归并，同图不会在同栏出现两次', /\[\(int\) \$img->id\] = \$img/.test(gb));
+console.log('\n── 2. 图库流：随机起点 + 主键游标 ──');
+const feed = body(MODEL, 'public static function feedPage(');
+ok('feedPage 存在', feed !== '');
+// 2026-12-11: 纯 ORDER BY RAND() 无法分页（每次执行都是新序列，翻页必重复+遗漏），
+// 改为「起点随机化 + 主键游标」：每次进来开头不同，往下翻用 id >= cursor 走主键索引。
+ok('区间用 MIN/MAX（走索引，不是 COUNT(*)）',
+   /SELECT MIN\(`id`\) AS lo, MAX\(`id`\) AS hi/.test(feed));
+// 注释里保留「为什么不用 RAND」的解释，只检查真正的代码行
+const MODEL_CODE = MODEL.split('\n').filter(l => !/^\s*(\*|\/\/|\/\*)/.test(l)).join('\n');
+ok('不再有 ORDER BY RAND()', !/ORDER BY RAND\(\)/i.test(feed) && !/ORDER BY RAND\(\)/i.test(MODEL_CODE));
+ok('起点随机', /random_int\(\$lo, \$hi\)/.test(feed));
+ok('游标越界时退回起点（换一批后带旧游标不会跳掉整页）',
+   /\$cursor < \$lo \|\| \$cursor > \$hi/.test(feed));
+ok('limit 收敛到 1..48', /\$limit = max\(1, min\(48, \$limit\)\)/.test(feed));
+ok('翻页按主键升序 LIMIT，无 OFFSET',
+   /ORDER BY `id` ASC LIMIT \{\$limit\}/.test(MODEL) && !/OFFSET/.test(feed));
+ok('分类范围条件仍与 random() 同一份', /function scopeForCategory/.test(MODEL));
 
-console.log('\n── 3. 控制器：每分类两组 + 片段输出 ──');
-ok('每栏张数常量为 6', /GALLERY_PER_SIDE = 6/.test(HOME));
-ok('分类与未分类各取一次（共 2 处 galleryBatch）', (HOME.match(/Image::galleryBatch\(/g) || []).length === 2);
-ok('分组键为 pc / pe', /'name' => \(string\) \$cat->name, 'pc' => \$batch\['pc'\], 'pe' => \$batch\['pe'\]/.test(HOME));
-ok('galleryFeed 复用同一份模板（无第二套卡片 HTML）',
-   /gallery_sections\.php/.test(body(HOME, 'public function galleryFeed(')));
-ok('刷新片段禁用缓存', /Cache-Control: no-store/.test(body(HOME, 'public function galleryFeed(')));
-ok('刷新失败返回 500 而非空白页', /http_response_code\(500\)/.test(body(HOME, 'public function galleryFeed(')));
+console.log('\n── 3. 回绕与终止 ──');
+ok('到顶回绕到 [lo, origin)', /self::selectFeed\(\$pdo, \$where, \$lo, \$origin/.test(feed));
+ok('回绕段不含起点（两段拼成全集且不重叠）', /`id` < \?/.test(MODEL));
+ok('回到起点前即结束', /\+ 1\) < \$origin/.test(feed));
+ok('空结果返回 has_more = false', /\$rows === \[\]/.test(feed));
+ok('next_cursor = 最后一条 id + 1', /'next_cursor' => \(int\) \$rows\[count\(\$rows\) - 1\]\['id'\] \+ 1/.test(feed));
 
-console.log('\n── 4. 路由与视图 ──');
-ok('/gallery/feed 已注册到 HomeController::galleryFeed', /'\/gallery\/feed'.*galleryFeed/.test(INDEX));
-ok('页面有换一批按钮', /id="gallery-refresh"/.test(VIEW));
-ok('页面有可替换的容器', /id="gallery-sections"/.test(VIEW));
-ok('空图库不渲染按钮', /empty\(\$sections\)[\s\S]{0,80}gallery-refresh|gallery-refresh[\s\S]{0,40}/.test(VIEW) && /if \(!empty\(\$sections\)\): \?>\s*<button[^>]*gallery-refresh/.test(VIEW));
-ok('首屏与刷新共用 partial', /require __DIR__ \. '\/partials\/gallery_sections\.php'/.test(VIEW));
+console.log('\n── 4. 控制器与路由 ──');
+ok('每页 24 张', /GALLERY_PAGE_SIZE = 24/.test(HOME));
+ok('首屏用 feedPage 且不带游标', /Image::feedPage\(null, null, self::GALLERY_PAGE_SIZE\)/.test(HOME));
+ok('/gallery/more 已注册到 galleryMore', /'\/gallery\/more'.*galleryMore/.test(INDEX));
+ok('翻页返回 JSON 而非整页 HTML',
+   /\(new \\App\\Core\\Response\(\)\)->json\(\[/.test(body(HOME, 'public function galleryMore(')));
+ok('翻页禁缓存', /Cache-Control: no-store/.test(body(HOME, 'public function galleryMore(')));
+ok('翻页失败返回明确错误而非空白', /'error' => '图库加载失败/.test(body(HOME, 'public function galleryMore(')));
+ok('首屏与翻页共用同一份卡片模板（无第二套 HTML）',
+   /gallery_cards\.php/.test(body(HOME, 'public function galleryMore('))
+   && /gallery_cards\.php/.test(VIEW));
+ok('origin 随响应回传（翻页与回绕都以它为界）',
+   /'origin' => \$feed\['origin'\]/.test(body(HOME, 'public function galleryMore(')));
+ok('旧的 /gallery/feed 已移除', !/gallery\/feed/.test(INDEX) && !/function galleryFeed/.test(HOME));
 
-console.log('\n── 5. 分组片段 ──');
-ok('两组标签为电脑端/移动端', /'label' => '电脑端'/.test(PART) && /'label' => '移动端'/.test(PART));
-ok('每组按 pc / pe 取图', /'key' => 'pc'/.test(PART) && /'key' => 'pe'/.test(PART) && /\$section\[\$group\['key'\]\]/.test(PART));
-ok('一侧为空时给出说明而非空白', /gallery-group-empty/.test(PART));
+console.log('\n── 5. 视图 ──');
+ok('单一流容器带游标 / 起点 / 是否还有更多',
+   /id="gallery-grid"[\s\S]{0,200}data-cursor="<\?= \(int\) \$nextCursor \?>"[\s\S]{0,120}data-origin="<\?= \(int\) \$origin \?>"[\s\S]{0,120}data-has-more/.test(VIEW));
+ok('有无限加载哨兵', /id="gallery-sentinel"/.test(VIEW));
+ok('到底提示初始隐藏', /<p id="gallery-end"[^>]*class="gallery-end hidden"/.test(VIEW));
+ok('空图库不渲染按钮', /if \(!empty\(\$images\)\)[\s\S]{0,120}gallery-refresh/.test(VIEW));
+ok('首屏卡片走同一份片段', /require __DIR__ \. '\/partials\/gallery_cards\.php'/.test(VIEW));
+ok('分类分组标题已清除', !/gallery-cat-title/.test(VIEW + PART) && !/gallery-group/.test(VIEW + PART));
+
+console.log('\n── 6. 卡片片段 ──');
+ok('img 带真实 width/height（浏览器据此占位，CLS=0）',
+   /width="<\?= \$w \?>"/.test(PART) && /height="<\?= \$h \?>"/.test(PART)
+   && /\$w = \(int\) \$img->width/.test(PART));
+ok('宽高为 0 的历史行退回 4:3 占位', /\$w = 4; \$h = 3;/.test(PART));
+ok('data-ar-w / data-ar-h 供前端估算列高', /data-ar-w="<\?= \$w \?>" data-ar-h="<\?= \$h \?>"/.test(PART));
+// 属性名不能撞 applyDynamicStyles 的 [data-w]/[data-h]（那会把卡片写成 3% 宽、4px 高）
+ok('比例属性不占用 data-w / data-h', !/data-w="/.test(PART) && !/data-h="/.test(PART));
+ok('比例不走内联 style（CSP 无 unsafe-inline）',
+   !/style="[^"]*aspect-ratio/.test(PART) && !/style="[^"]*--ar/.test(PART));
 ok('缩略图仍用 sm + srcset', /displayUrl\('sm'\)/.test(PART) && /srcset\('sm,md'\)/.test(PART));
 ok('点击仍打开原图', /<a href="<\?= h\(\$img->url\(\)\) \?>"/.test(PART));
-ok('片段自带 icon 依赖（可被刷新接口单独 require）', /require_once __DIR__ \. '\/icons\.php'/.test(PART));
+ok('片段自带 icon 依赖（可被翻页接口单独 require）', /require_once __DIR__ \. '\/icons\.php'/.test(PART));
 
-console.log('\n── 6. 前端行为与样式 ──');
-ok('刷新按钮请求 /gallery/feed', /fetch\('\/gallery\/feed'/.test(JS));
-ok('替换容器 innerHTML 而非整页重载', /host\.innerHTML = html/.test(JS));
-ok('请求中禁用按钮并恢复原文案', /btn\.disabled = true/.test(JS) && /btn\.innerHTML = label/.test(JS));
+console.log('\n── 7. 前端：分列与无限加载 ──');
+ok('入口函数已改名 initGalleryStream', /function initGalleryStream\(/.test(JS) && !/initGalleryRefresh/.test(JS));
+ok('按最矮的列分配（贪心）', /if \(heights\[i\] < heights\[target\]\) target = i/.test(JS));
+ok('列高用 data-ar-w / data-ar-h 估算，不等图片加载', /parseFloat\(card\.dataset\.arW\)/.test(JS));
+ok('断点 2 / 3 / 4 列',
+   /min-width: 1024px\)'\)\.matches\) return 4/.test(JS)
+   && /min-width: 640px\)'\)\.matches\) return 3/.test(JS));
+ok('列数不变时不重排（resize 只重建必要的那次）',
+   /if \(cols\.length === n\) return cols;/.test(JS));
+ok('无限加载用 IntersectionObserver', /new IntersectionObserver\(/.test(JS) && /observer\.observe\(sentinel\)/.test(JS));
+ok('请求 /gallery/more 并带游标与起点', /'\/gallery\/more\?cursor='/.test(JS) && /fetchPage\(grid\.dataset\.cursor/.test(JS));
+ok('加载中不重复请求', /if \(loading \|\| grid\.dataset\.hasMore !== '1'\) return;/.test(JS));
+ok('换一批重新抽起点（cursor=0）', /await fetchPage\(0, 0\)/.test(JS));
+ok('返回片段用 template 解析（内联脚本不执行）', /document\.createElement\('template'\)/.test(JS));
 ok('复制按钮改事件委托（新卡片无需重新绑定）',
    /document\.addEventListener\('click'[\s\S]{0,200}closest\('\.copy-btn'\)/.test(SHARED)
    && !/document\.querySelectorAll\('\.copy-btn'\)\.forEach/.test(SHARED + JS));
-ok('电脑端 3 列 / 移动端 6 列（桌面）', /gallery-group-pc \.gallery-grid \{ grid-template-columns: repeat\(3/.test(CSS)
-   && /gallery-group-pe \.gallery-grid \{ grid-template-columns: repeat\(6/.test(CSS));
-ok('两组缩略图比例不同（横 3:2 / 竖 3:4）',
-   /gallery-group-pc \.gallery-thumb \{ aspect-ratio: 3 \/ 2/.test(CSS)
-   && /gallery-group-pe \.gallery-thumb \{ aspect-ratio: 3 \/ 4/.test(CSS));
+
+console.log('\n── 8. 样式 ──');
+// 不用 CSS columns：容器追加内容时浏览器会重新平衡所有已显示的列，滚动位置会跳。
+ok('瀑布流用 grid 轨道定列宽（不是 columns，也不是 flex）',
+   /\.gallery-grid \{ display: grid; grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/.test(CSS)
+   && !/\.gallery-grid \{ columns:/.test(CSS));
+ok('列可收缩，卡片撑满列宽（min-width: 0 + width: 100%）',
+   /\.gallery-col \{ min-width: 0; \}/.test(CSS)
+   && /\.gallery-col > \.gallery-card \{ width: 100%; \}/.test(CSS));
+ok('缩略图按真实比例（height:auto，不裁切）',
+   /\.gallery-thumb img \{ display: block; width: 100%; height: auto; \}/.test(CSS)
+   && !/\.gallery-thumb img \{[^}]*object-fit: cover/.test(CSS));
+ok('脚本未执行时卡片仍按轨道排（兜底规则存在）',
+   /\.gallery-grid > \.gallery-card \{ min-width: 0; \}/.test(CSS));
+ok('旧分组样式已清除', !/\.gallery-group/.test(CSS) && !/\.gallery-cat-title/.test(CSS));
 
 console.log('\n' + '═'.repeat(60));
-console.log(fail === 0 ? `✓ 图库分组契约全部通过（${pass} 项）` : `✗ ${fail} 项失败 / ${pass} 项通过`);
+console.log(fail === 0 ? `✓ 图库瀑布流契约全部通过（${pass} 项）` : `✗ ${fail} 项失败 / ${pass} 项通过`);
 process.exit(fail === 0 ? 0 : 1);

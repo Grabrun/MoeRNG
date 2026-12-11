@@ -129,8 +129,8 @@ console.log('── 7. 视图消费（按场景选尺寸）──');
 const v = {
   'admin/images.php': read('src/views/admin/images.php'),
   'admin/dashboard.php': read('src/views/admin/dashboard.php'),
-  // 卡片模板在 partials/gallery_sections.php（首屏与「换一批」共用），两处拼接后再断言
-  'gallery.php': read('src/views/gallery.php') + read('src/views/partials/gallery_sections.php'),
+  // 卡片模板在 partials/gallery_cards.php（首屏与无限加载共用），两处拼接后再断言
+  'gallery.php': read('src/views/gallery.php') + read('src/views/partials/gallery_cards.php'),
 };
 ok('admin 网格用 sm', /displayUrl\('sm'\)/.test(v['admin/images.php']));
 ok('admin 网格带 srcset(sm,md)', /srcset\('sm,md'\)/.test(v['admin/images.php']));

@@ -7,23 +7,28 @@
             <div class="gallery-head">
                 <div>
                     <h2 class="section-title mb-1">图库</h2>
-                    <p class="text-muted mb-0">每个分类各 6 张：电脑端横图、移动端竖图。</p>
+                    <p class="text-muted mb-0">每次进来从不同的位置开始，往下滚会一直有。</p>
                 </div>
-                <?php if (!empty($sections)): ?>
+                <?php if (!empty($images)): ?>
                 <button type="button" class="btn btn-outline btn-sm" id="gallery-refresh"><?= icon('shuffle', 16) ?> 换一批</button>
                 <?php endif; ?>
             </div>
 
-            <?php if (empty($sections)): ?>
+            <?php if (empty($images)): ?>
             <div class="empty-state">
                 <div class="empty-icon"><?= icon('image', 32) ?></div>
                 <h3>图库还是空的</h3>
                 <p class="text-muted">上传第一批图片后这里就有内容。入口在管理后台「图片管理」。</p>
             </div>
             <?php else: ?>
-            <div id="gallery-sections">
-                <?php require __DIR__ . '/partials/gallery_sections.php'; ?>
+            <div class="gallery-grid" id="gallery-grid"
+                 data-cursor="<?= (int) $nextCursor ?>"
+                 data-origin="<?= (int) $origin ?>"
+                 data-has-more="<?= $hasMore ? '1' : '0' ?>">
+                <?php require __DIR__ . '/partials/gallery_cards.php'; ?>
             </div>
+            <div id="gallery-sentinel" class="gallery-sentinel" aria-hidden="true"></div>
+            <p id="gallery-end" class="gallery-end hidden">已经到底了</p>
             <?php endif; ?>
         </section>
     </main>

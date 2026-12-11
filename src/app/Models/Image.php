@@ -392,7 +392,7 @@ class Image extends Model
     }
 
     /**
-     * 分类范围条件（含全部后代）。random() 与 randomBatch() 共用，避免两套口径。
+     * 分类范围条件（含全部后代）。random() 用，避免与图库流两套口径。
      *
      * @return array{0: string, 1: array<int, int>}
      */
@@ -463,111 +463,79 @@ class Image extends Model
     }
 
     /**
-     * 随机取某分类（null = 未分类）下的 N 张 active 图。
+     * 图库流：随机起点 + 主键游标。
      *
-     * 与 random() 同一套区间采样：随机起点 + 顺序取 limit 条 + 不足时排除已取 id 补齐。
-     * 不再用 COUNT(*) + OFFSET —— 两者的代价都随总量线性增长。
+     * 为什么不用 ORDER BY RAND() 做分页：每条 SQL 的 RAND() 都是新序列，第 2 页的 OFFSET
+     * 在另一个序列里跳，必然重复 + 遗漏；而且要给全表逐行求随机数再 filesort，滚得越多越慢。
+     * 把随机序固定下来（种子函数排序、shuffle_key 列）则要么用不上索引、要么得改 schema。
+     *
+     * 这里只把「起点」随机化：进入图库时在 [MIN(id), MAX(id)] 里抽一个起点，之后顺着主键
+     * 往后取，到顶回绕到 MIN，转回起点即结束。效果是「每次进来开头不同、往下翻不重复」，
+     * 而查询始终是主键区间扫描。
+     *
+     * @param int|null $cursor 上一批最后一条 id + 1；null = 首批
+     * @param int|null $origin 本轮随机起点；null = 现在抽一个
+     * @return array{images: array<int, self>, next_cursor: int|null, has_more: bool, origin: int}
      */
-    public static function randomBatch(?int $categoryId, int $limit = 12, ?string $device = null): array
+    public static function feedPage(?int $cursor = null, ?int $origin = null, int $limit = 24): array
     {
-        $limit = max(1, min(60, $limit));
-
-        $where  = "`status` = 'active' AND `process_status` = 'done'";
-        $params = [];
-        if ($categoryId === null) {
-            $where .= " AND `category_id` IS NULL";
-        } else {
-            $where .= " AND `category_id` = ?";
-            $params[] = $categoryId;
-        }
-        $where .= self::orientationSql($device);
+        $limit = max(1, min(48, $limit));
+        $where = "`status` = 'active' AND `process_status` = 'done'";
 
         $pdo = Database::getInstance();
-
-        $agg = $pdo->prepare("SELECT MIN(`id`) AS lo, MAX(`id`) AS hi FROM `images` WHERE {$where}");
-        $agg->execute($params);
-        $range = $agg->fetch(\PDO::FETCH_ASSOC);
+        $range = $pdo->query("SELECT MIN(`id`) AS lo, MAX(`id`) AS hi FROM `images` WHERE {$where}")
+            ->fetch(\PDO::FETCH_ASSOC);
         if (!is_array($range) || $range['lo'] === null || $range['hi'] === null) {
-            return [];
+            return ['images' => [], 'next_cursor' => null, 'has_more' => false, 'origin' => 0];
+        }
+        $lo = (int) $range['lo'];
+        $hi = (int) $range['hi'];
+
+        if ($origin === null || $origin < $lo || $origin > $hi) {
+            $origin = random_int($lo, $hi);
+        }
+        // 游标越界（换了一批仍带旧游标）时退回起点，否则整页内容会被跳过
+        if ($cursor === null || $cursor < $lo || $cursor > $hi) {
+            $cursor = $origin;
         }
 
-        $stmt = $pdo->prepare(
-            "SELECT * FROM `images` WHERE {$where} AND `id` >= ? ORDER BY `id` ASC LIMIT {$limit}"
-        );
-        $stmt->execute(array_merge($params, [random_int((int) $range['lo'], (int) $range['hi'])]));
-        $rows = $stmt->fetchAll(\PDO::FETCH_ASSOC);
+        $rows = self::selectFeed($pdo, $where, $cursor, null, $limit);
 
-        // 并发删行导致取不满时补齐；必须排除已拿到的 id，否则同一张图渲染两次。
-        if (count($rows) < $limit) {
-            $fill = $limit - count($rows);
-            $taken = [];
-            foreach ($rows as $takenRow) {
-                if (isset($takenRow['id'])) $taken[] = (int) $takenRow['id'];
-            }
-            $fillWhere  = $where;
-            $fillParams = $params;
-            if ($taken !== []) {
-                $ph = implode(',', array_fill(0, count($taken), '?'));
-                $fillWhere  .= " AND `id` NOT IN ({$ph})";
-                foreach ($taken as $tid) $fillParams[] = $tid;
-            }
-            $st2 = $pdo->prepare("SELECT * FROM `images` WHERE {$fillWhere} ORDER BY `id` ASC LIMIT {$fill}");
-            $st2->execute($fillParams);
-            $rows = array_merge($rows, $st2->fetchAll(\PDO::FETCH_ASSOC));
-        }
-
-        return array_map(fn($row) => self::hydrate($row), $rows);
-    }
-
-    /**
-     * 图库分组：同一分类各取 $perSide 张横图与竖图。
-     *
-     * 先取 4 倍池子再按宽高分组，比两次独立随机少一次查库，也不会让同一张图在两栏各出现一次；
-     * 某一侧抽样不足时（分类里竖图稀少）才定向补一次，补不齐就少给，不跨方向凑数。
-     *
-     * @return array{pc: array<int, self>, pe: array<int, self>}
-     */
-    public static function galleryBatch(?int $categoryId, int $perSide = 6): array
-    {
-        $perSide = max(1, min(12, $perSide));
-
-        $sides = ['pc' => [], 'pe' => []];
-        foreach (self::randomBatch($categoryId, $perSide * 4) as $img) {
-            $sides[self::sideOf($img)][(int) $img->id] = $img;
-        }
-
-        foreach (['pc', 'pe'] as $side) {
-            if (count($sides[$side]) >= $perSide) continue;
-            // pe 的 SQL 条件（height > width）与 sideOf() 一致，可直接定向查；
-            // pc 不同：orientationSql('pc') 排除 height = 0 的历史行，而 sideOf() 把它们归 pc。
-            // 为保证「补抽」与「首轮分组」同一口径，pc 侧走无方向查询再过滤。
-            $pool = $side === 'pe'
-                ? self::randomBatch($categoryId, $perSide, 'pe')
-                : self::randomBatch($categoryId, $perSide * 4);
-            foreach ($pool as $img) {
-                if (count($sides[$side]) >= $perSide) break;
-                if (self::sideOf($img) !== $side) continue;
-                $sides[$side][(int) $img->id] = $img;
+        $hasMore = count($rows) === $limit;
+        if (count($rows) < $limit && $cursor > $lo) {
+            // 回绕：补 [lo, origin) —— 起点那一批已取过，两段正好拼成全集且不重叠
+            $tail = self::selectFeed($pdo, $where, $lo, $origin, $limit - count($rows));
+            if ($tail !== []) {
+                $rows = array_merge($rows, $tail);
+                // 回绕到起点前即转完一圈
+                $hasMore = ((int) $tail[count($tail) - 1]['id'] + 1) < $origin;
             }
         }
 
-        // 补抽可能带进另一侧已有的图；竖图更稀缺，保留竖图让横图让位。
-        foreach (array_keys($sides['pc']) as $id) {
-            if (isset($sides['pe'][$id])) unset($sides['pc'][$id]);
+        if ($rows === []) {
+            return ['images' => [], 'next_cursor' => null, 'has_more' => false, 'origin' => $origin];
         }
 
         return [
-            'pc' => array_slice(array_values($sides['pc']), 0, $perSide),
-            'pe' => array_slice(array_values($sides['pe']), 0, $perSide),
+            'images'      => array_map(fn(array $row) => self::hydrate($row), $rows),
+            'next_cursor' => (int) $rows[count($rows) - 1]['id'] + 1,
+            'has_more'    => $hasMore,
+            'origin'      => $origin,
         ];
     }
 
-    /** 尺寸未知（历史行宽高为 0）归电脑端，保证图上得了墙而不是被藏起来。 */
-    private static function sideOf(self $img): string
+    /** 取 id ∈ [from, to) 的一页（to 为 null 时不设上界），走主键索引。 */
+    private static function selectFeed(\PDO $pdo, string $where, int $from, ?int $to, int $limit): array
     {
-        $w = (int) ($img->width ?? 0);
-        $h = (int) ($img->height ?? 0);
-        return ($h > 0 && $h > $w) ? 'pe' : 'pc';
+        $sql    = "SELECT * FROM `images` WHERE {$where} AND `id` >= ?";
+        $params = [$from];
+        if ($to !== null) {
+            $sql .= " AND `id` < ?";
+            $params[] = $to;
+        }
+        $stmt = $pdo->prepare($sql . " ORDER BY `id` ASC LIMIT {$limit}");
+        $stmt->execute($params);
+        return $stmt->fetchAll(\PDO::FETCH_ASSOC);
     }
 
     /** @var array<int, array<int, int>>|null 请求级邻接表缓存。 */

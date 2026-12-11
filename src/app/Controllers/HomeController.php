@@ -89,37 +89,14 @@ class HomeController extends Controller
         ]);
     }
 
-    /** 图库每栏张数：电脑端、移动端各 6 张。 */
-    private const GALLERY_PER_SIDE = 6;
-
-    /**
-     * 按分类取两组图（电脑端横图 / 移动端竖图）。分类没有图时整段不出现。
-     *
-     * @return array<int, array{name: string, pc: array, pe: array}>
-     */
-    private function gallerySections(): array
-    {
-        $sections = [];
-        foreach ($this->safeCategories() as $cat) {
-            $batch = Image::galleryBatch((int) $cat->id, self::GALLERY_PER_SIDE);
-            if ($batch['pc'] || $batch['pe']) {
-                $sections[] = ['name' => (string) $cat->name, 'pc' => $batch['pc'], 'pe' => $batch['pe']];
-            }
-        }
-
-        $batch = Image::galleryBatch(null, self::GALLERY_PER_SIDE);
-        if ($batch['pc'] || $batch['pe']) {
-            $sections[] = ['name' => '未分类', 'pc' => $batch['pc'], 'pe' => $batch['pe']];
-        }
-
-        return $sections;
-    }
+    /** 图库每次取多少张。24 在 4 列下正好铺满 6 屏高左右，够首屏也够一次翻页。 */
+    private const GALLERY_PAGE_SIZE = 24;
 
     public function gallery(Request $request): void
     {
-        $sections = [];
+        $feed = ['images' => [], 'next_cursor' => null, 'has_more' => false];
         try {
-            $sections = $this->gallerySections();
+            $feed = Image::feedPage(null, null, self::GALLERY_PAGE_SIZE);
         } catch (\Throwable $e) {
             // 图库降级为空态是产品决定；但必须留痕，否则故障看起来像「站点没图」。
             error_log('[MoeRNG] 图库渲染失败，已降级为空态：' . $e->getMessage());
@@ -128,33 +105,50 @@ class HomeController extends Controller
         $this->render('gallery', $this->frontData() + [
             'activePage' => 'gallery',
             'pageTitle' => '图库 - ' . Config::get('settings.site_name', 'MoeRNG'),
-            'sections' => $sections,
+            'images' => $feed['images'],
+            'nextCursor' => $feed['next_cursor'],
+            'hasMore' => $feed['has_more'],
+            'origin' => $feed['origin'] ?? 0,
         ]);
     }
 
-    /** 「换一批」：返回与首屏同一份模板渲染的片段，避免 PHP / JS 两套卡片模板漂移。 */
-    public function galleryFeed(Request $request): void
+    /**
+     * 无限加载的下一页。
+     *
+     * 首屏与翻页共用 gallery_cards.php 这一份卡片模板（同一份 PHP 渲染），
+     * JS 只负责把返回的卡片分配到最短的列，不参与生成 HTML。
+     */
+    public function galleryMore(Request $request): void
     {
+        $cursor = (int) $request->input('cursor', 0);
+        $origin = (int) $request->input('origin', 0);
+
         try {
-            $sections = $this->gallerySections();
+            $feed = Image::feedPage(
+                $cursor > 0 ? $cursor : null,
+                $origin > 0 ? $origin : null,
+                self::GALLERY_PAGE_SIZE
+            );
         } catch (\Throwable $e) {
-            error_log('[MoeRNG] 图库刷新失败：' . $e->getMessage());
-            http_response_code(500);
-            header('Content-Type: text/plain; charset=utf-8');
-            header('Cache-Control: no-store');
-            echo '图库刷新失败，请稍后再试。';
-            return;
+            error_log('[MoeRNG] 图库翻页失败：' . $e->getMessage());
+            (new \App\Core\Response())->json(['error' => '图库加载失败，请稍后重试。'], 500);
         }
 
         require_once dirname(__DIR__) . '/helpers.php';
-        $data = ['sections' => $sections];
+        $data = ['images' => $feed['images']];
         extract($data);
         ob_start();
-        require dirname(__DIR__, 2) . '/views/partials/gallery_sections.php';
-        $fragment = (string) ob_get_clean();
+        require dirname(__DIR__, 2) . '/views/partials/gallery_cards.php';
+        $html = (string) ob_get_clean();
 
         header('Cache-Control: no-store');
-        (new \App\Core\Response())->html($fragment);
+        (new \App\Core\Response())->json([
+            'html' => $html,
+            'next_cursor' => $feed['next_cursor'],
+            'has_more' => $feed['has_more'],
+            // 起点要回传：翻页与回绕都以它为界，前端不带回来就会换一段重新开始
+            'origin' => $feed['origin'],
+        ]);
     }
 
     public function about(Request $request): void

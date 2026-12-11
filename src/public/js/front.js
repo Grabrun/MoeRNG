@@ -190,31 +190,158 @@ function initDocsNav() {
     if (location.hash) activate(location.hash);
 }
 
-function initGalleryRefresh() {
-    const btn = document.getElementById('gallery-refresh');
-    const host = document.getElementById('gallery-sections');
-    if (!btn || !host) return;
+/**
+ * 图库：分列 + 无限加载。
+ *
+ * 分列放在 JS 而不是 CSS columns：columns 在容器追加内容时会重新平衡所有已显示的列，
+ * 滚动位置跟着跳；这里只把新卡片塞进当前最短的列，已有卡片一张都不动。
+ * 列高用卡片的 data-w/data-h 估算（img 已按同一比例占位），不必等图片加载完再测量。
+ */
+function initGalleryStream() {
+    const grid = document.getElementById('gallery-grid');
+    if (!grid) return;
 
-    const label = btn.innerHTML;
-    btn.addEventListener('click', async function () {
-        if (btn.disabled) return;
-        btn.disabled = true;
-        btn.textContent = '刷新中…';
-        try {
-            const resp = await fetch('/gallery/feed', {
-                cache: 'no-store',
-                headers: { 'X-Requested-With': 'fetch' }
-            });
-            if (!resp.ok) throw new Error('HTTP ' + resp.status);
-            const html = (await resp.text()).trim();
-            host.innerHTML = html || '<p class="text-muted">图库暂时没有可展示的图片。</p>';
-            showToast('已换一批', 'success', 1800);
-        } catch (e) {
-            showToast('刷新失败：' + (e && e.message ? e.message : e), 'error', 4000);
-        } finally {
-            btn.disabled = false;
-            btn.innerHTML = label;
+    const btn = document.getElementById('gallery-refresh');
+    const sentinel = document.getElementById('gallery-sentinel');
+    const endNote = document.getElementById('gallery-end');
+    // .gallery-meta 的固定高度（上下 padding 16 + 行高 20 + 卡片边框 2）
+    const META_H = 38;
+    let loading = false;
+
+    function columnCount() {
+        if (window.matchMedia('(min-width: 1024px)').matches) return 4;
+        if (window.matchMedia('(min-width: 640px)').matches) return 3;
+        return 2;
+    }
+
+    function collectCards() {
+        return Array.prototype.slice.call(grid.querySelectorAll('.gallery-card'));
+    }
+
+    function buildColumns(n) {
+        grid.textContent = '';
+        const cols = [];
+        for (let i = 0; i < n; i++) {
+            const col = document.createElement('div');
+            col.className = 'gallery-col';
+            grid.appendChild(col);
+            cols.push(col);
         }
+        return cols;
+    }
+
+    // 列数变了才重建；没变就原样返回，避免无谓重排
+    function ensureColumns() {
+        const cols = Array.prototype.slice.call(grid.querySelectorAll('.gallery-col'));
+        const n = columnCount();
+        if (cols.length === n) return cols;
+        const cards = collectCards();
+        const next = buildColumns(n);
+        distribute(next, cards);
+        return next;
+    }
+
+    // 与 CSS 的 .gallery-col > .gallery-card + .gallery-card { margin-top } 保持同一组数值
+    function gapSize() {
+        if (window.matchMedia('(min-width: 1024px)').matches) return 18;
+        if (window.matchMedia('(min-width: 640px)').matches) return 16;
+        return 14;
+    }
+
+    // 贪心：每张卡片放进当前最矮的列。高度按比例估算，够决定归属即可，不需要精确到像素。
+    function distribute(cols, cards) {
+        if (!cards.length || !cols.length) return;
+        const gap = gapSize();
+        const colWidth = cols[0].getBoundingClientRect().width || 1;
+        const heights = cols.map(col => col.getBoundingClientRect().height);
+
+        cards.forEach(card => {
+            let target = 0;
+            for (let i = 1; i < heights.length; i++) {
+                if (heights[i] < heights[target]) target = i;
+            }
+            cols[target].appendChild(card);
+            const w = parseFloat(card.dataset.arW) || 4;
+            const h = parseFloat(card.dataset.arH) || 3;
+            heights[target] += colWidth * (h / w) + META_H + gap;
+        });
+    }
+
+    function parseCards(html) {
+        const text = (html || '').trim();
+        if (!text) return [];
+        const tpl = document.createElement('template');
+        tpl.innerHTML = text;   // template 内的脚本与内联事件不会执行
+        return Array.prototype.slice.call(tpl.content.querySelectorAll('.gallery-card'));
+    }
+
+    function applyState(data) {
+        grid.dataset.cursor = String(data.next_cursor || 0);
+        if (data.origin) grid.dataset.origin = String(data.origin);
+        grid.dataset.hasMore = data.has_more ? '1' : '0';
+        if (endNote) endNote.classList.toggle('hidden', !!data.has_more);
+    }
+
+    async function fetchPage(cursor, origin) {
+        const url = '/gallery/more?cursor=' + encodeURIComponent(cursor) + '&origin=' + encodeURIComponent(origin);
+        const resp = await fetch(url, { cache: 'no-store', headers: { 'X-Requested-With': 'fetch' } });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        return resp.json();
+    }
+
+    async function loadMore() {
+        if (loading || grid.dataset.hasMore !== '1') return;
+        loading = true;
+        try {
+            const data = await fetchPage(grid.dataset.cursor || 0, grid.dataset.origin || 0);
+            const cards = parseCards(data.html);
+            if (cards.length) distribute(ensureColumns(), cards);
+            applyState(data);
+        } catch (e) {
+            showToast('加载失败：' + (e && e.message ? e.message : e), 'error', 4000);
+        } finally {
+            loading = false;
+        }
+    }
+
+    // 首屏：卡片已在 HTML 里（直接挂在 grid 下），收进来按当前列数分配
+    ensureColumns();
+
+    if (btn) {
+        const label = btn.innerHTML;
+        btn.addEventListener('click', async function () {
+            if (btn.disabled) return;
+            btn.disabled = true;
+            btn.textContent = '刷新中…';
+            try {
+                // cursor=0 让后端重新抽一个随机起点，相当于从图库的另一段开始看
+                const data = await fetchPage(0, 0);
+                distribute(buildColumns(columnCount()), parseCards(data.html));
+                applyState(data);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+                showToast('已换一批', 'success', 1600);
+            } catch (e) {
+                showToast('刷新失败：' + (e && e.message ? e.message : e), 'error', 4000);
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = label;
+            }
+        });
+    }
+
+    if (sentinel && typeof IntersectionObserver === 'function') {
+        const observer = new IntersectionObserver(function (entries) {
+            entries.forEach(function (entry) {
+                if (entry.isIntersecting) loadMore();
+            });
+        }, { rootMargin: '800px 0px' });
+        observer.observe(sentinel);
+    }
+
+    let resizeTimer = 0;
+    window.addEventListener('resize', function () {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(ensureColumns, 150);
     });
 }
 
@@ -373,7 +500,7 @@ document.addEventListener('DOMContentLoaded', function() {
     initApiTester();
     initCopyButtons();
     initDocsNav();
-    initGalleryRefresh();
+    initGalleryStream();
     initReveal();
     initRandomDemo();
     initStatCount();
