@@ -1,0 +1,871 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "MoeRNG API",
+    "version": "1",
+    "summary": "随机二次元图片 API",
+    "description": "所有响应都是 JSON（重定向模式除外），统一包络：成功为 {success:true,data,...}，失败为 {success:false,error,code,message}。code 是稳定的机器码，可据此分支；message 是给人看的中文说明。"
+  },
+  "servers": [
+    {
+      "url": "/api/v1",
+      "description": "本站（相对路径，随部署域名解析）"
+    }
+  ],
+  "security": [
+    {
+      "ApiKeyAuth": []
+    },
+    {}
+  ],
+  "components": {
+    "securitySchemes": {
+      "ApiKeyAuth": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-API-Key",
+        "description": "后台开启「强制 API Key」时必填，缺失或无效返回 401 UNAUTHORIZED。"
+      }
+    },
+    "parameters": {
+      "Category": {
+        "name": "category",
+        "in": "query",
+        "required": false,
+        "description": "分类 slug，包含其全部子分类。slug 不存在时返回 404 CATEGORY_NOT_FOUND，不会静默放宽成全量。",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "Size": {
+        "name": "size",
+        "in": "query",
+        "required": false,
+        "description": "返回哪一档图片。该档未生成时按「请求档 → md → 原图」回退，绝不返回 404；响应里的 size 如实回报实际生效的档位，url、宽高、字节数描述同一张图。非法取值返回 400 INVALID_SIZE。",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "original",
+            "sm",
+            "md",
+            "lg"
+          ],
+          "default": "original"
+        }
+      },
+      "Type": {
+        "name": "type",
+        "in": "query",
+        "required": false,
+        "description": "json 返回结构化数据；redirect 直接 302 到图片地址。请求头带 Accept: application/json 时强制走 json。",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "json",
+            "redirect"
+          ],
+          "default": "json"
+        }
+      },
+      "Device": {
+        "name": "device",
+        "in": "query",
+        "required": false,
+        "description": "构图过滤：pc 横图（含方图）、pe 竖图、any 不限。不传时按 User-Agent 判断（含 Mobile/iPhone/iPod 视为 pe），无 UA 的请求（curl、服务端调用）不过滤；该方向没有图时回退全部。",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "pc",
+            "pe",
+            "any"
+          ]
+        }
+      },
+      "Page": {
+        "name": "page",
+        "in": "query",
+        "required": false,
+        "description": "页码，从 1 开始。",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1
+        }
+      },
+      "Limit": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "每页数量，超出范围会被夹到 1~100。",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "default": 20
+        }
+      }
+    },
+    "headers": {
+      "RateLimitLimit": {
+        "description": "当前窗口允许的最大请求数。仅在后台开启限流时返回。",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "RateLimitRemaining": {
+        "description": "当前窗口剩余请求数。仅在后台开启限流时返回。",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "RateLimitReset": {
+        "description": "窗口重置的 Unix 时间戳。仅在后台开启限流时返回。",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "RetryAfter": {
+        "description": "建议等待的秒数，仅 429 响应返回。",
+        "schema": {
+          "type": "integer"
+        }
+      }
+    },
+    "schemas": {
+      "Image": {
+        "type": "object",
+        "description": "一张图片。所有字段都描述 url 指向的那张图。",
+        "required": [
+          "id",
+          "url",
+          "size"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "图片 ID。"
+          },
+          "url": {
+            "type": "string",
+            "description": "带签名的直链，按存储实例的 signed_ttl 过期（默认 300 秒）。请勿长期存库或嵌到第三方页面，过期后重新请求即可；需要稳定直链请配置 CDN 域名。"
+          },
+          "size": {
+            "type": "string",
+            "enum": [
+              "original",
+              "sm",
+              "md",
+              "lg"
+            ],
+            "description": "实际生效的档位（可能与请求值不同，见回退规则）。"
+          },
+          "width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "该档位的像素宽。历史数据缺失尺寸时为 null。"
+          },
+          "height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "该档位的像素高。历史数据缺失尺寸时为 null。"
+          },
+          "mime_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "原图取入库时的 MIME；缩略图仅在 WebP 时给出 image/webp，其余为 null。"
+          },
+          "file_size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "该文件的字节数，生成时实测。早期图片可能为 null（未知，不是 0），后台「补全缩略图」可补齐。"
+          },
+          "category": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "分类的显示名称（不是 slug）；未归类时为 null。"
+          }
+        }
+      },
+      "Pagination": {
+        "type": "object",
+        "properties": {
+          "page": {
+            "type": "integer",
+            "description": "当前页码。"
+          },
+          "per_page": {
+            "type": "integer",
+            "description": "每页数量。"
+          },
+          "total": {
+            "type": "integer",
+            "description": "符合条件的总数。"
+          },
+          "last_page": {
+            "type": "integer",
+            "description": "最后一页的页码。"
+          }
+        }
+      },
+      "CategoryNode": {
+        "type": "object",
+        "description": "分类节点，children 递归同构。只返回启用中的分类。",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string",
+            "description": "显示名称，也是 /random 响应里 category 字段的取值。"
+          },
+          "slug": {
+            "type": "string",
+            "description": "URL 标识，传给 category 参数。"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "分类说明，未填为 null。"
+          },
+          "parent_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "父分类 ID，顶级为 null。"
+          },
+          "children": {
+            "type": "array",
+            "description": "子分类，结构与父节点相同。",
+            "items": {
+              "$ref": "#/components/schemas/CategoryNode"
+            }
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "description": "失败响应统一结构。code 稳定可用于分支；message 给人看。",
+        "required": [
+          "success",
+          "error",
+          "code"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "const": false
+          },
+          "error": {
+            "type": "string",
+            "description": "英文错误摘要，稳定但仅供展示。"
+          },
+          "code": {
+            "type": "string",
+            "description": "机器码，见各端点的错误表。",
+            "enum": [
+              "INVALID_TYPE",
+              "INVALID_SIZE",
+              "UNAUTHORIZED",
+              "CATEGORY_NOT_FOUND",
+              "NO_IMAGES_AVAILABLE",
+              "IMAGE_URL_MISSING",
+              "RATE_LIMITED",
+              "RATE_LIMITER_UNAVAILABLE",
+              "NOT_FOUND",
+              "INTERNAL_ERROR",
+              "SPEC_UNAVAILABLE"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "description": "中文说明或修复建议，可能缺失。"
+          },
+          "retry_after": {
+            "type": "integer",
+            "description": "仅 RATE_LIMITED 返回：建议等待秒数，同时出现在 Retry-After 响应头。"
+          }
+        }
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "未提供有效的 API Key（仅当后台开启强制鉴权时可能出现）。",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "examples": {
+              "unauthorized": {
+                "value": {
+                  "success": false,
+                  "error": "Unauthorized",
+                  "code": "UNAUTHORIZED",
+                  "message": "API Key required. Pass it via the X-API-Key header."
+                }
+              }
+            }
+          }
+        }
+      },
+      "RateLimited": {
+        "description": "超过配额（仅当后台开启限流时可能出现）。",
+        "headers": {
+          "Retry-After": {
+            "$ref": "#/components/headers/RetryAfter"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "examples": {
+              "rate_limited": {
+                "value": {
+                  "success": false,
+                  "error": "Rate limit exceeded",
+                  "code": "RATE_LIMITED",
+                  "message": "Too many requests. Please retry after 12 seconds.",
+                  "retry_after": 12
+                }
+              }
+            }
+          }
+        }
+      },
+      "RateLimiterUnavailable": {
+        "description": "限流计数不可用时的 fail-closed 拒绝（宁可拒绝也不静默放行）。",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "examples": {
+              "rate_limiter_unavailable": {
+                "value": {
+                  "success": false,
+                  "error": "Service Unavailable",
+                  "code": "RATE_LIMITER_UNAVAILABLE",
+                  "message": "Rate limiter unavailable. Please retry shortly."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/random": {
+      "get": {
+        "operationId": "randomImage",
+        "summary": "获取随机图片",
+        "description": "返回一张随机图片。每次调用结果不同：响应带 Cache-Control: no-store，缓存转发会导致随机性在缓存期内失效。",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Category"
+          },
+          {
+            "$ref": "#/components/parameters/Type"
+          },
+          {
+            "$ref": "#/components/parameters/Size"
+          },
+          {
+            "$ref": "#/components/parameters/Device"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功。type=redirect 时改为 302，见下方 302 响应。",
+            "headers": {
+              "Cache-Control": {
+                "description": "固定为 no-store, max-age=0。",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "X-RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Image"
+                    }
+                  }
+                },
+                "examples": {
+                  "original": {
+                    "summary": "原图（默认）",
+                    "value": {
+                      "success": true,
+                      "data": {
+                        "id": 42,
+                        "url": "https://cdn.example.com/2026/08/abc123def/original.webp",
+                        "size": "original",
+                        "width": 1920,
+                        "height": 1080,
+                        "mime_type": "image/webp",
+                        "file_size": 2048576,
+                        "category": "风景"
+                      }
+                    }
+                  },
+                  "thumb_sm": {
+                    "summary": "size=sm（整组字段一起变）",
+                    "value": {
+                      "success": true,
+                      "data": {
+                        "id": 42,
+                        "url": "https://cdn.example.com/2026/08/abc123def/thumb-sm.webp",
+                        "size": "sm",
+                        "width": 320,
+                        "height": 180,
+                        "mime_type": "image/webp",
+                        "file_size": 18432,
+                        "category": "风景"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "type=redirect：Location 指向图片地址，浏览器/客户端直接跟随。",
+            "headers": {
+              "Location": {
+                "description": "带签名的图片直链。",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "type 或 size 取值非法。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_type": {
+                    "value": {
+                      "success": false,
+                      "error": "Invalid value for \"type\". Allowed values: json, redirect.",
+                      "code": "INVALID_TYPE",
+                      "allowed": [
+                        "json",
+                        "redirect"
+                      ]
+                    },
+                    "summary": "type 取值非法"
+                  },
+                  "invalid_size": {
+                    "value": {
+                      "success": false,
+                      "error": "Invalid size: must be one of sm, md, lg, original",
+                      "code": "INVALID_SIZE"
+                    },
+                    "summary": "size 取值非法"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "分类不存在、图库为空，或图片地址缺失。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "category_not_found": {
+                    "value": {
+                      "success": false,
+                      "error": "Category not found",
+                      "code": "CATEGORY_NOT_FOUND",
+                      "message": "分类不存在：landscape2"
+                    },
+                    "summary": "category 指向的分类不存在"
+                  },
+                  "no_images": {
+                    "value": {
+                      "success": false,
+                      "error": "No images found",
+                      "code": "NO_IMAGES_AVAILABLE",
+                      "message": "图库暂无图片，请先在管理后台「图片管理」上传图片。"
+                    },
+                    "summary": "图库（或该分类）没有可用图片"
+                  },
+                  "image_url_missing": {
+                    "value": {
+                      "success": false,
+                      "error": "Image unavailable",
+                      "code": "IMAGE_URL_MISSING",
+                      "message": "该图片的可访问地址缺失（存储路径为空），请在管理后台检查该图片的存储配置。"
+                    },
+                    "summary": "图片存储路径为空，无法给出直链"
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/RateLimiterUnavailable"
+          }
+        },
+        "x-code-samples": [
+          {
+            "lang": "curl",
+            "source": "curl -H \"X-API-Key: mr_your_api_key_here\" \"{{BASE}}/api/v1/random?category=landscape&size=md\""
+          },
+          {
+            "lang": "curl",
+            "source": "curl -L -H \"X-API-Key: mr_your_api_key_here\" \"{{BASE}}/api/v1/random?type=redirect&size=sm\""
+          }
+        ]
+      }
+    },
+    "/images": {
+      "get": {
+        "operationId": "listImages",
+        "summary": "图片列表（分页）",
+        "description": "按 sort_order 升序、id 倒序分页返回已处理完成的图片。批量取图比逐张调 /random 更省配额。响应带 Cache-Control: private, max-age=30。",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Page"
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Category"
+          },
+          {
+            "$ref": "#/components/parameters/Size"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功。",
+            "headers": {
+              "Cache-Control": {
+                "description": "固定为 private, max-age=30。",
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "X-RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Image"
+                      }
+                    },
+                    "pagination": {
+                      "$ref": "#/components/schemas/Pagination"
+                    }
+                  }
+                },
+                "examples": {
+                  "page_one": {
+                    "value": {
+                      "success": true,
+                      "data": [
+                        {
+                          "id": 128,
+                          "url": "https://cdn.example.com/2026/09/7f3c9a1b2d/thumb-md.webp",
+                          "size": "md",
+                          "width": 640,
+                          "height": 360,
+                          "mime_type": "image/webp",
+                          "file_size": 51200,
+                          "category": "风景"
+                        }
+                      ],
+                      "pagination": {
+                        "page": 1,
+                        "per_page": 20,
+                        "total": 1234,
+                        "last_page": 62
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "size 取值非法。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "invalid_size": {
+                    "value": {
+                      "success": false,
+                      "error": "Invalid size: must be one of sm, md, lg, original",
+                      "code": "INVALID_SIZE"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "description": "category 指向的分类不存在。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "examples": {
+                  "category_not_found": {
+                    "value": {
+                      "success": false,
+                      "error": "Category not found",
+                      "code": "CATEGORY_NOT_FOUND",
+                      "message": "分类不存在：landscape2"
+                    },
+                    "summary": "category 指向的分类不存在"
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/RateLimiterUnavailable"
+          }
+        },
+        "x-code-samples": [
+          {
+            "lang": "curl",
+            "source": "curl -H \"X-API-Key: mr_your_api_key_here\" \"{{BASE}}/api/v1/images?limit=20&size=sm&category=landscape\""
+          }
+        ]
+      }
+    },
+    "/categories": {
+      "get": {
+        "operationId": "listCategories",
+        "summary": "分类列表",
+        "description": "返回完整的分类树（嵌套结构），只包含启用中的分类。节点里的 name 就是 /random 响应中 category 字段的取值。",
+        "responses": {
+          "200": {
+            "description": "成功。",
+            "headers": {
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "X-RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CategoryNode"
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "tree": {
+                    "value": {
+                      "success": true,
+                      "data": [
+                        {
+                          "id": 1,
+                          "name": "风景",
+                          "slug": "landscape",
+                          "description": null,
+                          "parent_id": null,
+                          "children": [
+                            {
+                              "id": 2,
+                              "name": "山川",
+                              "slug": "mountains",
+                              "description": null,
+                              "parent_id": 1,
+                              "children": []
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/RateLimiterUnavailable"
+          }
+        },
+        "x-code-samples": [
+          {
+            "lang": "curl",
+            "source": "curl -H \"X-API-Key: mr_your_api_key_here\" \"{{BASE}}/api/v1/categories\""
+          }
+        ]
+      }
+    },
+    "/stats": {
+      "get": {
+        "operationId": "getStats",
+        "summary": "服务统计",
+        "description": "返回图片总数与分类总数，服务端缓存 60 秒。只统计已处理完成的图片，与 /images、/random 的可见性口径一致。出于安全考虑不返回版本号与存储驱动信息。",
+        "responses": {
+          "200": {
+            "description": "成功。",
+            "headers": {
+              "X-RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "X-RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "X-RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "total_images": {
+                          "type": "integer",
+                          "description": "图片总数（status=active 且 process_status=done）。"
+                        },
+                        "total_categories": {
+                          "type": "integer",
+                          "description": "分类总数（含未启用的分类，与 /categories 的可见集合可能不同）。"
+                        }
+                      }
+                    }
+                  }
+                },
+                "examples": {
+                  "counts": {
+                    "value": {
+                      "success": true,
+                      "data": {
+                        "total_images": 1234,
+                        "total_categories": 15
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/RateLimiterUnavailable"
+          }
+        },
+        "x-code-samples": [
+          {
+            "lang": "curl",
+            "source": "curl -H \"X-API-Key: mr_your_api_key_here\" \"{{BASE}}/api/v1/stats\""
+          }
+        ]
+      }
+    }
+  }
+}

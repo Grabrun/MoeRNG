@@ -1198,6 +1198,19 @@ body.modal-open { overflow: hidden; }
     .param-table td[data-label]::before { content: attr(data-label) "："; color: var(--text-muted); }
 }
 
+/* 文档页：端点内的导语与侧栏的规范入口（其余样式复用 .param-table / .copy-wrap） */
+.doc-summary { margin: 0 0 16px; color: var(--text-secondary); }
+.doc-endpoint .body h3:not(:first-child) { margin-top: 24px; }
+/* 复制按钮浮在右上角，长 curl 会钻到按钮底下；给代码块留出空间并允许折行 */
+.doc-endpoint .copy-wrap pre { padding-right: 84px; }
+.doc-endpoint .copy-wrap pre code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.doc-endpoint .body .text-small.mb-1 { margin: 12px 0 4px; }
+.docs-spec-link {
+    display: inline-block; margin-top: 12px; font-size: 0.8rem;
+    color: var(--text-muted); text-decoration: none;
+}
+.docs-spec-link:hover { color: var(--primary); }
+
 .stats-note {
     grid-column: 1 / -1; text-align: center;
     font-size: 0.72rem; color: var(--text-muted); margin: 4px 0 0;

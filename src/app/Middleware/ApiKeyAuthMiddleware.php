@@ -28,7 +28,9 @@ class ApiKeyAuthMiddleware
             \App\Core\Cors::apply();
             $response = new Response();
             $response->json([
+                'success' => false,
                 'error' => 'Unauthorized',
+                'code' => 'UNAUTHORIZED',
                 'message' => 'API Key required. Pass it via the X-API-Key header.',
             ], 401);
             return null;

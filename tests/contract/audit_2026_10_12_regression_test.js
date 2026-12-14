@@ -241,8 +241,10 @@ ok('响应式 grid 保持 minmax(0,1fr)（M-3 移动端溢出回归）',
 // C7: 文档必须与实现一致（/stats 不再返回 version / storage_driver）。
 ok('docs.php 不再宣传 version / storage_driver（G-1 文档漂移）',
    !/"storage_driver"/.test(docsView));
-ok('docs.php 的 /images 参数表已补 size（G-2）',
-   /<code>size<\/code>/.test(docsView));
+// 文档内容已迁到 openapi.json（页面由规范渲染），断言改看规范本身。
+const API_SPEC = JSON.parse(read('src/openapi.json'));
+ok('openapi 的 /images 参数已补 size（G-2）',
+   (API_SPEC.paths['/images'].get.parameters || []).some(p => p.$ref && p.$ref.endsWith('/Size')));
 
 // C8: 虚假配置必须真正生效或在注释中说明。
 ok('ApiKey.rate_window 真正参与限流窗口计算（G-10）',

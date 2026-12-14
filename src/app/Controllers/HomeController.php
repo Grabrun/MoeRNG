@@ -75,9 +75,18 @@ class HomeController extends Controller
 
     public function docs(Request $request): void
     {
-        $this->render('docs', $this->frontData() + [
+        $data = $this->frontData();
+        // 文档里的 curl 示例要绝对地址：优先配置的 base_url，其次当前请求的 Host。
+        $apiBase = rtrim((string) ($data['baseUrl'] ?? ''), '/');
+        if ($apiBase === '') {
+            $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
+            $apiBase = ($https ? 'https' : 'http') . '://' . (string) ($_SERVER['HTTP_HOST'] ?? 'localhost');
+        }
+
+        $this->render('docs', $data + [
             'activePage' => 'docs',
             'pageTitle' => 'API 文档 - ' . Config::get('settings.site_name', 'MoeRNG'),
+            'apiBase' => $apiBase,
         ]);
     }
 

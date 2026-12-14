@@ -106,7 +106,8 @@ console.log('\n═══ 3. 上传 / 删除 / 树 / 随机 ═══');
   ok('★ Category::getTree 一次取全表，树遍历不再递归查询',
      /rowsByParent\(\)/.test(CATEGORY) && !/self::getTree\(\(int\) \$cat\['id'\]/.test(CATEGORY));
   ok('device=any 显式表示不限构图',
-     /if \(\$device === 'any'\)/.test(API_CTRL) && /<code>any<\/code>/.test(DOCS));
+     /if \(\$device === 'any'\)/.test(API_CTRL)
+     && (JSON.parse(read('src/openapi.json')).components.parameters.Device.schema.enum || []).includes('any'));
   ok('首页不再写「令牌桶」（实现是固定窗口）',
      !/令牌桶/.test(HOME) && /固定窗口/.test(HOME));
 }

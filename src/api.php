@@ -12,6 +12,10 @@ require_once __DIR__ . '/bootstrap.php';
 $app = \App\Core\Application::create(__DIR__);
 $router = $app->router();
 
+// 契约文件：注册在鉴权/限流分组之外 —— 客户端与代码生成器要先能读到规范，
+// 不该因为没带 API Key 而 401。
+$router->get('/api/v1/openapi.json', [\App\Controllers\ApiController::class, 'spec']);
+
 $router->group('/api/v1', function ($router) {
     $controller = \App\Controllers\ApiController::class;
 

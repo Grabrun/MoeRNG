@@ -75,6 +75,7 @@ class RateLimitMiddleware
             $response->json([
                 'success' => false,
                 'error'   => 'Service Unavailable',
+                'code'    => 'RATE_LIMITER_UNAVAILABLE',
                 'message' => 'Rate limiter unavailable. Please retry shortly.',
             ], 503);
             return null;
@@ -98,6 +99,7 @@ class RateLimitMiddleware
             $response->json([
                 'success' => false,
                 'error' => 'Rate limit exceeded',
+                'code' => 'RATE_LIMITED',
                 'message' => "Too many requests. Please retry after {$retryAfter} seconds.",
                 'retry_after' => $retryAfter,
             ], 429);

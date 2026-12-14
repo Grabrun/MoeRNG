@@ -7,6 +7,43 @@
 > 随后该线被 v2 重构取代（`c888590` 取消全部 v1.5 兼容与迁移）——**v1.5 系列从未正式发版**，
 > 无 tag / 无 GitHub Release，其能力已并入 v2.0.0-beta 系列。
 
+## [未发布]
+
+### 变更 · API 文档标准化：规范驱动 + 契约对账（2026-12-14）
+
+**问题：文档与实现早已不是一回事**
+
+- 四个端点四种写法：`/random` 有完整参数表与三个示例，`/images` 只有参数表（响应里的
+  `pagination`、`Cache-Control` 一个字没提），`/categories` 只有一句「返回完整分类树」，
+  `/stats` 只有示例。
+- `/categories` 实际执行 `SELECT *`，把 `status`、`created_at`、`updated_at`、`sort_order`
+  一起吐给调用方，**且没有过滤 `status = 'disabled'`** —— 文档怎么写都对不上真实契约。
+- 错误体三套结构：401 只有 `{error,message}`（没有 `success`），400 非法 size 没有 `code`，
+  只有 404 才带 `code`；客户端得写四套判断。
+- 没有任何机器可读规范，Postman / SDK 生成器都用不上；也没有测试盯着文档，此前已漂移过多次
+  （示例里的 `category` 写成 slug、README 里还在宣传早已移除的 `title` 字段）。
+
+**做法：规范是唯一来源，页面由它渲染**
+
+- 新增 `src/openapi.json`（OpenAPI 3.1）：4 个端点、参数枚举、响应字段（含可空性）、
+  成功/失败示例、响应头、curl 示例（`{{BASE}}` 占位）。`servers` 用相对地址，随部署域名解析。
+- 新增 `GET /api/v1/openapi.json`：注册在鉴权/限流分组之外 —— 客户端与代码生成器要先能读到契约。
+- `/docs` 改为由规范渲染（`views/partials/api_docs.php`）：每个端点固定六段
+  「概览 / 请求参数 / 响应字段 / 示例 / 错误 / 响应头」，页面不再手写任何参数行或示例；
+  原「速率限制」独立小节并入「接入说明」，不再重复。
+- 新增 `tests/contract/api_doc_contract_test.js`（35 项）：规范路径 = 实际路由、规范参数 =
+  控制器 `input()`、size 枚举 = `Image::THUMB_SIZES`、代码里出现的每个错误码都在规范内、
+  文档页不再硬编码接口事实。漂移即测试失败。
+
+**顺带的契约收口（对外可见）**
+
+- `/categories` 新增 `Category::publicTree()`：只返回 `id / name / slug / description /
+  parent_id / children`，并过滤停用分类。**不再返回 `status`、`sort_order` 与时间戳**。
+- 失败响应统一为 `{success:false, error, code, message}`：401 补 `success` 与 `UNAUTHORIZED`，
+  400 补 `INVALID_TYPE` / `INVALID_SIZE`，429 补 `RATE_LIMITED`，503 补
+  `RATE_LIMITER_UNAVAILABLE`，路由 404 补 `NOT_FOUND`，json 兜底补 `INTERNAL_ERROR`。
+  只新增键，未改动已有键与状态码语义。
+
 ## [2.3.0] - 2026-12-11
 
 ### 新增 · 图库横竖壁纸混排（2026-12-11）

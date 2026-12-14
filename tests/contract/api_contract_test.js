@@ -15,6 +15,10 @@ const API = pick('API_OVERRIDE', 'src/app/Controllers/ApiController.php');
 const IMG = pick('IMG_OVERRIDE', 'src/app/Models/Image.php');
 const ROUTES = read('src/api.php');
 const DOCS = pick('DOCS_OVERRIDE', 'src/views/docs.php');
+// 2026-12-14：文档页改为由 src/openapi.json 渲染，参数/示例/时效说明都在规范里。
+const RENDER = read('src/views/partials/api_docs.php');
+const SPEC = JSON.parse(read('src/openapi.json'));
+const DOCS_TEXT = [DOCS, RENDER, JSON.stringify(SPEC)].join('\n');
 const TESTER = pick('TESTER_OVERRIDE', 'src/views/tester.php');
 // 测试页由前台 front.js 驱动；app.js 里曾有一份从不执行的副本，已删除。
 const JS = pick('JS_OVERRIDE', 'src/public/js/front.js');
@@ -77,9 +81,10 @@ console.log('═══ 1. 白名单与 THUMB_SIZES 同源（不硬编码尺寸�
 
 console.log('\n═══ 2. 非法值 400（不静默回退成 md）═══');
 {
-  ok('★ random 非法 size → 400 + 错误信息',
-     /if \(\$size === null\) \{\s*\n\s*\$this->json\(\['success' => false, 'error' => \$sizeError\], 400\);/.test(random));
-  ok('★ list 非法 size → 同样 400', /if \(\$size === null\)/.test(listFn) && listFn.includes('], 400)'));
+  ok('★ random 非法 size → 400 + 机器码',
+     /if \(\$size === null\) \{\s*\n\s*\$this->json\(\['success' => false, 'error' => \$sizeError, 'code' => 'INVALID_SIZE'\], 400\);/.test(random));
+  ok('★ list 非法 size → 同样 400 + 机器码',
+     /if \(\$size === null\)/.test(listFn) && listFn.includes("'code' => 'INVALID_SIZE'") && listFn.includes('], 400)'));
   ok('解析失败时不继续取图（400 在 Image::random / paginate 之前）',
      random.indexOf('$size === null') < random.indexOf('Image::random(')
      && listFn.indexOf('$size === null') < listFn.indexOf('Image::paginate('));
@@ -184,24 +189,28 @@ console.log('\n═══ 6. 缓存语义（随机性 vs 可缓存性）═══
      !listFn.includes('no-store'));
 }
 
-console.log('\n═══ 7. 文档与实现一致（参数表 + 示例 + 时效说明）═══');
+console.log('\n═══ 7. 文档与实现一致（规范里的参数表 + 示例 + 时效说明）═══');
 {
-  ok('参数表有 size 行（在 <td> 里作为参数名出现）', DOCS.includes('<td><code>size</code></td>'));
+  const randomOp = SPEC.paths['/random'].get;
+  const paramNames = (op) => (op.parameters || []).map(p => (p.$ref ? p.$ref.split('/').pop() : p.name));
+  ok('参数表有 size（规范参数里引用 Size）', paramNames(randomOp).includes('Size'));
   ok('★ 文档不再宣传已移除的字段（thumb / thumbs / thumb_size）',
-     !DOCS.includes('"thumbs"') && !DOCS.includes('"thumb_size"') && !DOCS.includes('"thumb"'));
+     !DOCS_TEXT.includes('"thumbs"') && !DOCS_TEXT.includes('"thumb_size"') && !DOCS_TEXT.includes('"thumb"'));
   ok('★ 文档说明响应里的 size 字段如实回报实际生效尺寸',
-     DOCS.includes('实际生效') && DOCS.includes('size'));
-  ok('★ 文档说明 size 缺省是原图（不传时 url 仍是原图）', DOCS.includes('original'));
+     String(SPEC.components.schemas.Image.properties.size.description).includes('实际生效'));
+  ok('★ 文档说明 size 缺省是原图（不传时 url 仍是原图）',
+     SPEC.components.parameters.Size.schema.default === 'original');
   ok('★ 文档区分两种情形：取值非法(400) vs 尺寸未生成(兜底不 404)',
-     DOCS.includes('取值非法时返回') && DOCS.includes('绝不返回 404'));
+     /非法取值返回 400 INVALID_SIZE/.test(DOCS_TEXT) && /绝不返回 404/.test(DOCS_TEXT));
   ok('★ 文档给全了合法取值 sm/md/lg/original',
-     ['sm', 'md', 'lg', 'original'].every(v => DOCS.includes(v)));
-  ok('★ 明确写了返回 URL 带时效（signed_ttl）', DOCS.includes('signed_ttl'));
+     ['sm', 'md', 'lg', 'original'].every(v => (SPEC.components.parameters.Size.schema.enum || []).includes(v)));
+  ok('★ 明确写了返回 URL 带时效（signed_ttl）', DOCS_TEXT.includes('signed_ttl'));
   ok('★ 说明了 /random 的 no-store 是功能性要求（否则"随机"会失效）',
-     DOCS.includes('no-store') && DOCS.includes('随机性'));
-  ok('示例里有 redirect + size 的用法', DOCS.includes('type=redirect&size=sm'));
+     DOCS_TEXT.includes('no-store') && DOCS_TEXT.includes('随机性'));
+  ok('示例里有 redirect + size 的用法',
+     (randomOp['x-code-samples'] || []).some(s => s.source.includes('type=redirect&size=sm')));
   ok('★ 示例改为"用 size 拿你要的那张"，而不是"拿 thumbs 映射自己挑"',
-     DOCS.includes('size=sm') && !DOCS.includes('thumbs 映射'));
+     DOCS_TEXT.includes('size=sm') && !DOCS_TEXT.includes('thumbs 映射'));
   ok('未引入 emoji 作功能图标（P0-1）',
      !/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u.test(DOCS));
 }
@@ -298,8 +307,9 @@ console.log('\n═══ 9. 设备形态：device=pc|pe ═══');
      /in_array\(\$device, \['pc', 'pe'\], true\)/.test(API)
      && /\$ua === '' \? '' :/.test(API)
      && /Mobile\|iPhone\|iPod/.test(API));
-  ok('文档参数表列出 device 与两种取值',
-     /<code>device<\/code>/.test(DOCS) && /<code>pc<\/code>/.test(DOCS) && /<code>pe<\/code>/.test(DOCS));
+  ok('文档参数表列出 device 与三种取值',
+     SPEC.components.parameters.Device.name === 'device'
+     && JSON.stringify(SPEC.components.parameters.Device.schema.enum) === JSON.stringify(['pc', 'pe', 'any']));
 
   // 判定依赖 width/height，而这两列必须是「实际显示」尺寸：竖拍 JPEG 的像素是横的，
   // 不按 EXIF 交换就会把竖图记成横图，PE 永远取不到。

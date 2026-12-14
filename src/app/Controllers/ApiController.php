@@ -89,6 +89,7 @@ class ApiController extends Controller
             $this->json([
                 'success' => false,
                 'error'   => 'Invalid value for "type". Allowed values: json, redirect.',
+                'code'    => 'INVALID_TYPE',
                 'allowed' => ['json', 'redirect'],
             ], 400);
         }
@@ -101,7 +102,7 @@ class ApiController extends Controller
         $sizeError = null;
         $size = $this->parseSize($request, self::SIZE_ORIGINAL, $sizeError);
         if ($size === null) {
-            $this->json(['success' => false, 'error' => $sizeError], 400);
+            $this->json(['success' => false, 'error' => $sizeError, 'code' => 'INVALID_SIZE'], 400);
         }
 
         // slug 不存在时显式 404，不静默放宽成返回全量。
@@ -174,7 +175,7 @@ class ApiController extends Controller
         $sizeError = null;
         $size = $this->parseSize($request, self::SIZE_ORIGINAL, $sizeError);
         if ($size === null) {
-            $this->json(['success' => false, 'error' => $sizeError], 400);
+            $this->json(['success' => false, 'error' => $sizeError, 'code' => 'INVALID_SIZE'], 400);
         }
 
         // 只暴露已处理完成的图，与 /random 的可见性口径一致。
@@ -220,11 +221,36 @@ class ApiController extends Controller
 
     public function categories(Request $request): void
     {
-        $tree = Category::getTree();
+        // publicTree 只出契约字段并过滤停用分类；不要换回 getTree()（那是后台口径）。
         $this->json([
             'success' => true,
-            'data' => $tree,
+            'data' => Category::publicTree(),
         ]);
+    }
+
+    /**
+     * GET /api/v1/openapi.json：机器可读契约。
+     *
+     * 与文档页共用 src/openapi.json，不另外生成 —— 两份规范必然漂移。
+     * 不走鉴权与限流（在 api.php 里注册在分组之外）：客户端和代码生成器要先能读到契约。
+     */
+    public function spec(Request $request): void
+    {
+        $raw = @file_get_contents(dirname(__DIR__, 2) . '/openapi.json');
+        if (!is_string($raw) || $raw === '') {
+            $this->json([
+                'success' => false,
+                'error' => 'OpenAPI spec unavailable',
+                'code' => 'SPEC_UNAVAILABLE',
+                'message' => 'spec file missing on this deployment',
+            ], 500);
+        }
+
+        \App\Core\Cors::apply();
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: public, max-age=300');
+        echo $raw;
+        exit;
     }
 
     public function stats(Request $request): void

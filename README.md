@@ -32,14 +32,18 @@
   "success": true,
   "data": {
     "id": 42,
-    "url": "https://cdn.example.com/xxx.png",
-    "title": "示例图片",
-    "category": { "id": 2, "name": "风景", "slug": "landscape" }
+    "url": "https://cdn.example.com/2026/08/abc123def/original.webp",
+    "size": "original",
+    "width": 1920,
+    "height": 1080,
+    "mime_type": "image/webp",
+    "file_size": 2048576,
+    "category": "风景"
   }
 }
 ```
 
-加 `?type=redirect` 直接 302 跳到图片 URL。
+加 `?type=redirect` 直接 302 跳到图片 URL。完整契约见站内 `/docs`，机器可读版本见 `GET /api/v1/openapi.json`。
 
 <br>
 
@@ -93,10 +97,12 @@ Base URL：`https://your-domain.com`
 | `GET /api/v1/random?type=json&size=md` | JSON 结构化（默认），size 取 sm / md / lg / original |
 | `GET /api/v1/random?device=pe` | 只取竖图（`pc` 取横图，`any` 不限；不传按 UA 判断，无 UA 不过滤） |
 | `GET /api/v1/images?page=1&limit=20` | 图片列表（limit 最大 100） |
-| `GET /api/v1/categories` | 分类列表 |
+| `GET /api/v1/categories` | 分类列表（只含启用中的分类） |
 | `GET /api/v1/stats` | 服务统计 |
+| `GET /api/v1/openapi.json` | OpenAPI 3.1 规范（文档页 `/docs` 由它渲染） |
 
 **鉴权**（可选）：后台「API Keys」生成 Key 后请求头携带 `X-API-Key: your-api-key`。
+失败响应统一为 `{"success": false, "error": "...", "code": "机器码", "message": "..."}`。
 
 <br>
 

@@ -22,7 +22,7 @@ class Response
         $body = json_encode($data, $flags);
         if ($body === false) {
             error_log('[MoeRNG] json_encode 失败：' . json_last_error_msg());
-            echo '{"success":false,"error":"Internal Server Error"}';
+            echo '{"success":false,"error":"Internal Server Error","code":"INTERNAL_ERROR"}';
             exit;
         }
         echo $body;

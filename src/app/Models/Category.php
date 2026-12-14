@@ -59,16 +59,50 @@ class Category extends Model
     }
 
     /** 一次取全表按 parent_id 分组；树遍历只走内存，避免逐层查询（N+1）。 */
-    private static function rowsByParent(): array
+    private static function rowsByParent(bool $activeOnly = false): array
     {
         $stmt = Database::getInstance()->query(
-            "SELECT * FROM `categories` ORDER BY `sort_order` ASC, `id` ASC"
+            "SELECT * FROM `categories`"
+            . ($activeOnly ? " WHERE `status` = 'active'" : '')
+            . " ORDER BY `sort_order` ASC, `id` ASC"
         );
         $map = [];
         foreach ($stmt->fetchAll(\PDO::FETCH_ASSOC) as $row) {
             $map[(int) ($row['parent_id'] ?? 0)][] = $row;
         }
         return $map;
+    }
+
+    /**
+     * 对外分类树：只出契约里承诺的字段，并过滤停用分类。
+     *
+     * 与后台用的 getTree() 分开是故意的 —— 后台要 status / sort_order / 时间戳，
+     * 而 API 一旦把整行 SELECT * 吐出去，这些内部字段就变成删不掉的兼容包袱，
+     * 且停用分类会继续被 category= 选中。两份树各自演化，比一份两头迁就干净。
+     */
+    public static function publicTree(): array
+    {
+        return self::buildPublicTree(self::rowsByParent(true));
+    }
+
+    private static function buildPublicTree(array $map, int $parentId = 0, int $depth = 0): array
+    {
+        if ($depth > 20) return [];
+
+        $tree = [];
+        foreach ($map[$parentId] ?? [] as $cat) {
+            $tree[] = [
+                'id'          => (int) $cat['id'],
+                'name'        => (string) $cat['name'],
+                'slug'        => (string) $cat['slug'],
+                'description' => $cat['description'] !== null && $cat['description'] !== ''
+                    ? (string) $cat['description']
+                    : null,
+                'parent_id'   => $cat['parent_id'] !== null ? (int) $cat['parent_id'] : null,
+                'children'    => self::buildPublicTree($map, (int) $cat['id'], $depth + 1),
+            ];
+        }
+        return $tree;
     }
 
     public static function getTree(?int $parentId = null, int $depth = 0): array

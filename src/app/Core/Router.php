@@ -84,7 +84,7 @@ class Router
 
         http_response_code(404);
         $response = new Response();
-        return $response->json(['success' => false, 'error' => 'Not Found', 'message' => 'The requested route does not exist.'], 404);
+        return $response->json(['success' => false, 'error' => 'Not Found', 'code' => 'NOT_FOUND', 'message' => 'The requested route does not exist.'], 404);
     }
 
     /** 处理器一律以 [类名, 方法名] 注册，这里实例化后再调用（直接调用会被当作静态方法）。 */
