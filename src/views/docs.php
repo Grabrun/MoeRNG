@@ -70,7 +70,18 @@ $serverUrl = (string) ($spec['servers'][0]['url'] ?? '/api/v1');
                         </p>
                         <?php endif; ?>
 
-                        <h3 class="mb-1">限流与缓存</h3>
+                        <h3 class="mb-1">参数与缓存</h3>
+                        <p class="text-muted text-small mb-2">
+                            参数给错一律 <code>400</code>，不会静默改用默认值（<code>size</code> / <code>type</code> / <code>page</code> / <code>limit</code> 各有专属机器码）；
+                            只有数值超出范围时才夹到边界，不报错。
+                        </p>
+                        <p class="text-muted text-small mb-2">
+                            缓存策略按端点区分，逐条写在每个端点的「响应头」里：<code>/random</code> 必须是 <code>no-store</code>
+                            （否则同一缓存期内刷新会一直拿到同一张），列表是私有短缓存，分类与统计可公开缓存。
+                            失败响应一律 <code>no-store</code>。
+                        </p>
+
+                        <h3 class="mb-1">限流</h3>
                         <p class="text-muted text-small mb-2">限流默认关闭；开启后按 IP（匿名）或按 Key 分桶，配额随响应头返回。</p>
                         <table class="param-table">
                             <thead><tr><th>响应头</th><th>说明</th></tr></thead>

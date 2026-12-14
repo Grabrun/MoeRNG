@@ -45,11 +45,25 @@ class Application
         // Response::json()/redirect() 都以 exit 结束，不会走到这里。
         set_exception_handler([self::class, 'handleUncaught']);
 
-        // 必须早于任何 session_start()，否则 HttpOnly/SameSite/Secure 不生效。Session::start() 幂等。
-        \App\Core\Session::start();
+        // API 是无状态入口（api.php 里定义 MOERNG_API）：不启 session，也不发 HTML 安全头。
+        //
+        // 启过 session 的 API 响应会带 Set-Cookie: PHPSESSID 与 session 默认的
+        // "no-store, no-cache, must-revalidate" + "Expires: 1981"，后者与各端点自己的
+        // Cache-Control 打架（/images 声明 private, max-age=30，代理却按已过期处理），
+        // 还给每次调用留一个 session 文件。API 不需要登录态，也就不需要这些副作用。
+        $isApi = defined('MOERNG_API');
 
-        // 基础安全头；存储实例加载完成后需带 CDN 域名再发一次（见下）。
-        $this->sendSecurityHeaders(false);
+        if (!$isApi) {
+            // 必须早于任何 session_start()，否则 HttpOnly/SameSite/Secure 不生效。Session::start() 幂等。
+            \App\Core\Session::start();
+
+            // 基础安全头；存储实例加载完成后需带 CDN 域名再发一次（见下）。
+            $this->sendSecurityHeaders(false);
+        } else {
+            // JSON 响应只保留与内容解释相关的头：CSP / X-Frame-Options / Permissions-Policy
+            // 对非文档响应没有作用，发出去只是噪声。
+            header('X-Content-Type-Options: nosniff');
+        }
         header('X-Robots-Tag: noindex, nofollow');
 
         date_default_timezone_set('Asia/Shanghai');
@@ -70,8 +84,8 @@ class Application
             }
 
             // 存储配置加载后重发 CSP，带上 CDN/桶域名，否则跨域图片被拦。
-            // API 入口返回 JSON，CSP 对 JSON 响应不生效；跳过可省掉每次的 profile 加载与凭据解密。
-            if (strtolower(basename((string) ($_SERVER['SCRIPT_NAME'] ?? ''))) !== 'api.php') {
+            // API 入口返回 JSON，CSP 对 JSON 响应不生效；这里也只是防御性跳过。
+            if (!$isApi && strtolower(basename((string) ($_SERVER['SCRIPT_NAME'] ?? ''))) !== 'api.php') {
                 $this->sendSecurityHeaders(true);
             }
         }
@@ -609,19 +623,24 @@ class Application
             exit(1);
         }
 
-        $isApi = str_starts_with((string) ($_SERVER['REQUEST_URI'] ?? ''), '/api/')
+        $isApi = defined('MOERNG_API')
+            || str_starts_with((string) ($_SERVER['REQUEST_URI'] ?? ''), '/api/')
             || str_ends_with((string) ($_SERVER['SCRIPT_NAME'] ?? ''), '/api.php');
 
         if (!headers_sent()) {
             http_response_code(500);
             header('Content-Type: ' . ($isApi ? 'application/json; charset=utf-8' : 'text/html; charset=utf-8'));
             header('Cache-Control: no-store');
+            header('X-Content-Type-Options: nosniff');
         }
 
         if ($isApi) {
+            // 与 ApiResponse::fail('INTERNAL_ERROR') 同形：调用方按 code 分支，
+            // 不因「500 来自兜底、400 来自控制器」而多写一套解析。
             echo json_encode([
                 'success' => false,
                 'error'   => 'Internal Server Error',
+                'code'    => 'INTERNAL_ERROR',
                 'message' => '服务器内部错误，请稍后重试。',
             ], JSON_UNESCAPED_UNICODE);
             return;

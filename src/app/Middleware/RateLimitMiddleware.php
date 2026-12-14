@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace App\Middleware;
 
+use App\Core\ApiResponse;
 use App\Core\Request;
-use App\Core\Response;
 use App\Core\Database;
 use App\Models\Setting;
 use App\Models\ApiKey;
@@ -70,15 +70,7 @@ class RateLimitMiddleware
         } catch (\Throwable $e) {
             // 计数不可用时必须 fail-closed，否则 DB 故障期等于静默取消限流。
             error_log('[MoeRNG] 限流计数写入失败，fail-closed 拒绝请求：' . $e->getMessage());
-            \App\Core\Cors::apply();
-            $response = new Response();
-            $response->json([
-                'success' => false,
-                'error'   => 'Service Unavailable',
-                'code'    => 'RATE_LIMITER_UNAVAILABLE',
-                'message' => 'Rate limiter unavailable. Please retry shortly.',
-            ], 503);
-            return null;
+            ApiResponse::fail('RATE_LIMITER_UNAVAILABLE', 'Rate limiter unavailable. Please retry shortly.');
         }
 
         $stmt = Database::getInstance()
@@ -93,17 +85,12 @@ class RateLimitMiddleware
 
         if ($afterCount > $maxRequests) {
             $retryAfter = $resetAt - $now;
-            header("Retry-After: {$retryAfter}");
-            \App\Core\Cors::apply();
-            $response = new Response();
-            $response->json([
-                'success' => false,
-                'error' => 'Rate limit exceeded',
-                'code' => 'RATE_LIMITED',
-                'message' => "Too many requests. Please retry after {$retryAfter} seconds.",
-                'retry_after' => $retryAfter,
-            ], 429);
-            return null;
+            ApiResponse::fail(
+                'RATE_LIMITED',
+                "Too many requests. Please retry after {$retryAfter} seconds.",
+                ['retry_after' => $retryAfter],
+                ['Retry-After' => (string) $retryAfter]
+            );
         }
 
         return $next($request);

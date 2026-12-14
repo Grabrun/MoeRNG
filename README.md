@@ -45,6 +45,18 @@
 
 加 `?type=redirect` 直接 302 跳到图片 URL。完整契约见站内 `/docs`，机器可读版本见 `GET /api/v1/openapi.json`。
 
+失败时同样是 JSON，`code` 是稳定机器码（据此分支，不要解析 `message`）：
+
+```json
+{
+  "success": false,
+  "error": "Invalid size",
+  "code": "INVALID_SIZE",
+  "message": "“size” 只能是 sm / md / lg / original。",
+  "allowed": ["sm", "md", "lg", "original"]
+}
+```
+
 <br>
 
 ## 📦 技术栈
@@ -102,6 +114,8 @@ Base URL：`https://your-domain.com`
 | `GET /api/v1/openapi.json` | OpenAPI 3.1 规范（文档页 `/docs` 由它渲染） |
 
 **鉴权**（可选）：后台「API Keys」生成 Key 后请求头携带 `X-API-Key: your-api-key`。
+
+**约定**：参数给错一律 `400`（不会静默改用默认值），只有数值越界才夹到边界；失败响应 `Cache-Control: no-store`；成功响应的缓存策略按端点各自声明（`/random` 必须 `no-store`，否则「随机」会失效）。
 失败响应统一为 `{"success": false, "error": "...", "code": "机器码", "message": "..."}`。
 
 <br>

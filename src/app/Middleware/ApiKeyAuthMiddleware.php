@@ -3,8 +3,8 @@ declare(strict_types=1);
 
 namespace App\Middleware;
 
+use App\Core\ApiResponse;
 use App\Core\Request;
-use App\Core\Response;
 use App\Models\Setting;
 use App\Models\ApiKey;
 
@@ -24,16 +24,9 @@ class ApiKeyAuthMiddleware
         $apiKey = (string) $request->header('x-api-key', '');
         $keyModel = $apiKey !== '' ? ApiKey::findByKey($apiKey) : null;
         if (!$keyModel || ($keyModel->status ?? '') !== 'active') {
-            // 错误响应也要带 CORS 头，否则浏览器把 401 变成不可读的网络错误。
-            \App\Core\Cors::apply();
-            $response = new Response();
-            $response->json([
-                'success' => false,
-                'error' => 'Unauthorized',
-                'code' => 'UNAUTHORIZED',
-                'message' => 'API Key required. Pass it via the X-API-Key header.',
-            ], 401);
-            return null;
+            // ApiResponse::fail 内部已调 Cors::apply()：错误响应同样要带 CORS 头，
+            // 否则浏览器把 401 变成不可读的网络错误。
+            ApiResponse::fail('UNAUTHORIZED', 'API Key required. Pass it via the X-API-Key header.');
         }
 
         // 把已验证的 Key 传给后续中间件（限流按 key 分桶时会用到），避免同一请求查两次。

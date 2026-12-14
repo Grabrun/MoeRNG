@@ -9,6 +9,48 @@
 
 ## [未发布]
 
+### 变更 · API 实现层标准化：一个出口、一套校验、无状态入口（2026-12-14）
+
+**问题：文档标准化了，实现还是各写各的**
+
+- **API 入口启动了 session**。`Application::bootstrap()` 无条件 `Session::start()`，于是每个
+  API 响应都带 `Set-Cookie: PHPSESSID` 与 session 默认的 `Cache-Control: no-store, no-cache,
+  must-revalidate`、`Expires: Thu, 19 Nov 1981` —— 后者与端点自己的 `Cache-Control` 打架
+  （`/images` 声明 `private, max-age=30`，代理却按「已过期」处理），还给每次调用留一个 session 文件。
+- **失败体手写 8 处**：`{success,error,code,message}` 每个端点自己拼，字段组合各不相同；
+  中间件还各自 `new Response()`。
+- **参数校验两套哲学**：`size` / `type` 非法 → 400，`page` / `limit` 非法 → `max(1, (int))` 静默改用 1。
+  `?limit=abc` 返回 1 张图，调用方会以为图库只有一张，比报错更难排查。
+- **`type=redirect` 会被 `Accept: application/json` 静默覆盖**成 JSON，显式参数输给隐式头。
+- **JSON 里做 HTML 转义**：`htmlspecialchars()` 把分类名里的 `&` 写成 `&amp;`，调用方拿到脏字符串。
+- **`/stats` 的 `total_categories` 含停用分类**，与 `/categories` 不返回停用分类的口径冲突。
+
+**做法**
+
+- 新增 `App\Core\ApiResponse`：机器码表（13 项：英文摘要 + HTTP 状态）+ `ok()` / `fail()` / `raw()`。
+  控制器、两个中间件、Router 404、未捕获异常全部经它出口；失败响应默认 `no-store` + `nosniff`，
+  CORS 也在这一处统一。
+- `api.php` 定义 `MOERNG_API`，`Application` 据此跳过 session 与 HTML 安全头（只留 `nosniff`）。
+- 参数读取收口到 `strParam()` / `intParam()`：统一 `trim`、数组形态容错（`?size[]=x` 不再变成字符串
+  `"Array"`）、非数字一律 400，只有数值越界才夹到边界。
+- 缓存策略逐端点声明：`/random` 必须 `no-store`，`/images` 私有 30 秒，`/categories` 公开 5 分钟，
+  `/stats` 公开 30 秒，失败一律 `no-store`。
+- 规范同步：`Error.code` enum 增加 `INVALID_PAGE` / `INVALID_LIMIT`，`page` / `limit` 参数描述写明
+  「非数字 400、越界夹取」，400 示例改为固定 `error` 摘要 + `allowed` 合法值。
+  `api_doc_contract_test.js` 增加「`ApiResponse::ERRORS` ↔ 规范 enum 双向一致」「无状态入口」
+  「每端点都有 Cache-Control」「非法参数有专属码」等 17 项，共 52 项。
+
+**有感知的行为变化**（升级前请确认没有调用方依赖）
+
+| 场景 | 之前 | 现在 |
+|---|---|---|
+| `?limit=abc` / `?page=abc` | 200，按 1 处理 | 400 `INVALID_LIMIT` / `INVALID_PAGE` |
+| `?type=redirect` + `Accept: application/json` | 返回 JSON | 302 跳转（显式参数优先） |
+| 400 的 `error` 文案 | `Invalid size: must be one of …` | `Invalid size` + `allowed: [...]` |
+| `message` 中的分类名 | HTML 实体（`&amp;`） | 原文 |
+| `total_categories` | 含停用分类 | 只计启用分类 |
+| API 响应头 | 带 `Set-Cookie` / `Expires: 1981` | 无 cookie、缓存头只由端点决定 |
+
 ### 变更 · API 文档标准化：规范驱动 + 契约对账（2026-12-14）
 
 **问题：文档与实现早已不是一回事**

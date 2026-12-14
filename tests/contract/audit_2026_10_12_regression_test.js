@@ -205,9 +205,13 @@ ok('category slug 不存在时显式 404（S-1 静默返回全量）',
 
 // C3: 错误响应形状统一带 success:false。
 ok('429 限流响应带 success:false（G-3 形状统一）',
-   /'success' => false,\s*\n\s*'error' => 'Rate limit exceeded'/.test(rateLimit));
+   // 2026-12-14：失败体收敛到 ApiResponse::fail，success:false 由那一处统一给，
+   // 断言改为「走统一出口 + 仍带 Retry-After / retry_after」。
+   /ApiResponse::fail\(\s*'RATE_LIMITED'/.test(rateLimit)
+   && /'retry_after' => \$retryAfter/.test(rateLimit)
+   && /\['Retry-After' => \(string\) \$retryAfter\]/.test(rateLimit));
 ok('Router 404 带 success:false',
-   /\['success' => false, 'error' => 'Not Found'/.test(router));
+   /ApiResponse::fail\('NOT_FOUND'/.test(router));
 const csrfNeedle = "'success' => false, 'error' => 'CSRF token validation failed.'";
 ok('CSRF 419/413 带 success:false（唯一出口在中间件，控制器不再重复）',
    read('src/app/Middleware/CsrfMiddleware.php').includes(csrfNeedle)
@@ -292,7 +296,7 @@ console.log('── E. 第三轮补充修复 ──');
 // A-12: 限流 fail-closed（与 README/CHANGELOG/HANDOFF 记载的契约一致）。
 // 只针对**计数写入**那条 catch；过期行清理那条仍是 best-effort（不影响限流语义）。
 ok('限流计数失败时 fail-closed 返回 503，不再放行（A-12）',
-   /catch \(\\Throwable \$e\)[\s\S]{0,600}503/.test(rateLimit)
+   /catch \(\\Throwable \$e\)[\s\S]{0,600}RATE_LIMITER_UNAVAILABLE/.test(rateLimit)
    && !/fail OPEN[\s\S]{0,200}return \$next/.test(rateLimit));
 ok('fail-closed 分支的 catch 块内不含 $next（那等于放行）',
    (() => {

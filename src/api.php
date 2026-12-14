@@ -7,6 +7,10 @@ declare(strict_types=1);
 
 define('MOERNG_START', microtime(true));
 
+// 声明这是 API 入口：Application 据此跳过 session 与 HTML 安全头（详见其 bootstrap）。
+// 必须在 bootstrap.php 之前定义 —— 它在 Application 构造时就被读取。
+define('MOERNG_API', true);
+
 require_once __DIR__ . '/bootstrap.php';
 
 $app = \App\Core\Application::create(__DIR__);

@@ -4,7 +4,7 @@
     "title": "MoeRNG API",
     "version": "1",
     "summary": "随机二次元图片 API",
-    "description": "所有响应都是 JSON（重定向模式除外），统一包络：成功为 {success:true,data,...}，失败为 {success:false,error,code,message}。code 是稳定的机器码，可据此分支；message 是给人看的中文说明。"
+    "description": "所有响应都是 JSON（重定向模式除外），统一包络：成功为 {success:true,data,...}，失败为 {success:false,error,code,message}。code 是稳定的机器码，可据此分支；message 是给人看的中文说明。参数给错一律 400（不会静默改用默认值），数值超出范围则夹到边界；失败响应默认 Cache-Control: no-store。"
   },
   "servers": [
     {
@@ -85,7 +85,7 @@
         "name": "page",
         "in": "query",
         "required": false,
-        "description": "页码，从 1 开始。",
+        "description": "页码，从 1 开始。必须是正整数：非数字返回 400 INVALID_PAGE；大于 100000 会被夹到 100000（深分页 OFFSET 越大越慢，没有业务价值）。",
         "schema": {
           "type": "integer",
           "minimum": 1,
@@ -96,7 +96,7 @@
         "name": "limit",
         "in": "query",
         "required": false,
-        "description": "每页数量，超出范围会被夹到 1~100。",
+        "description": "每页数量。必须是正整数：非数字返回 400 INVALID_LIMIT；超出 1~100 会被夹到边界（不报错，与既有调用方兼容）。",
         "schema": {
           "type": "integer",
           "minimum": 1,
@@ -278,6 +278,8 @@
             "enum": [
               "INVALID_TYPE",
               "INVALID_SIZE",
+              "INVALID_LIMIT",
+              "INVALID_PAGE",
               "UNAUTHORIZED",
               "CATEGORY_NOT_FOUND",
               "NO_IMAGES_AVAILABLE",
@@ -482,8 +484,9 @@
                   "invalid_type": {
                     "value": {
                       "success": false,
-                      "error": "Invalid value for \"type\". Allowed values: json, redirect.",
+                      "error": "Invalid value for \"type\"",
                       "code": "INVALID_TYPE",
+                      "message": "“type” 只能是 json 或 redirect。",
                       "allowed": [
                         "json",
                         "redirect"
@@ -494,8 +497,15 @@
                   "invalid_size": {
                     "value": {
                       "success": false,
-                      "error": "Invalid size: must be one of sm, md, lg, original",
-                      "code": "INVALID_SIZE"
+                      "error": "Invalid size",
+                      "code": "INVALID_SIZE",
+                      "message": "“size” 只能是 sm / md / lg / original。",
+                      "allowed": [
+                        "sm",
+                        "md",
+                        "lg",
+                        "original"
+                      ]
                     },
                     "summary": "size 取值非法"
                   }
@@ -652,7 +662,7 @@
             }
           },
           "400": {
-            "description": "size 取值非法。",
+            "description": "size、page 或 limit 取值非法。",
             "content": {
               "application/json": {
                 "schema": {
@@ -662,9 +672,35 @@
                   "invalid_size": {
                     "value": {
                       "success": false,
-                      "error": "Invalid size: must be one of sm, md, lg, original",
-                      "code": "INVALID_SIZE"
-                    }
+                      "error": "Invalid size",
+                      "code": "INVALID_SIZE",
+                      "message": "“size” 只能是 sm / md / lg / original。",
+                      "allowed": [
+                        "sm",
+                        "md",
+                        "lg",
+                        "original"
+                      ]
+                    },
+                    "summary": "size 取值非法"
+                  },
+                  "invalid_page": {
+                    "value": {
+                      "success": false,
+                      "error": "Invalid value for \"page\"",
+                      "code": "INVALID_PAGE",
+                      "message": "“page” 必须是正整数；超出 1~100000 会被夹到边界。"
+                    },
+                    "summary": "page 不是正整数"
+                  },
+                  "invalid_limit": {
+                    "value": {
+                      "success": false,
+                      "error": "Invalid value for \"limit\"",
+                      "code": "INVALID_LIMIT",
+                      "message": "“limit” 必须是正整数；超出 1~100 会被夹到边界。"
+                    },
+                    "summary": "limit 不是正整数"
                   }
                 }
               }
@@ -726,6 +762,13 @@
               },
               "X-RateLimit-Reset": {
                 "$ref": "#/components/headers/RateLimitReset"
+              },
+              "Cache-Control": {
+                "description": "公开数据，CDN 可缓存 5 分钟；后台改分类后最迟 5 分钟生效。",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=300"
               }
             },
             "content": {
@@ -809,6 +852,13 @@
               },
               "X-RateLimit-Reset": {
                 "$ref": "#/components/headers/RateLimitReset"
+              },
+              "Cache-Control": {
+                "description": "聚合值，30 秒对外缓存（服务端另有 60 秒内部缓存）。",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "public, max-age=30"
               }
             },
             "content": {

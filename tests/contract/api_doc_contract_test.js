@@ -45,6 +45,9 @@ const RATE_MW = read('src/app/Middleware/RateLimitMiddleware.php');
 const ROUTER = read('src/app/Core/Router.php');
 const RESPONSE = read('src/app/Core/Response.php');
 const CATEGORY = read('src/app/Models/Category.php');
+// 2026-12-14：错误出口与机器码表收敛到 ApiResponse；API 入口的无状态化在 Application。
+const API_RESP = read('src/app/Core/ApiResponse.php');
+const APP = read('src/app/Core/Application.php');
 
 const sorted = (arr) => [...arr].sort();
 
@@ -70,6 +73,10 @@ const methodOf = { '/random': 'random', '/images': 'list', '/categories': 'categ
 const inputsOf = (path) => {
   const m = body(CTRL, `public function ${methodOf[path]}(Request $request)`);
   const names = new Set([...m.matchAll(/->input\('([^']+)'/g)].map((x) => x[1]));
+  // 参数读取已收口到 strParam / intParam（统一 trim、数组容错与非法值 400），
+  // 所以真实参数名出现在这两个调用的第一个字符串参数里。
+  for (const x of m.matchAll(/\$this->strParam\(\$request, '([^']+)'/g)) names.add(x[1]);
+  for (const x of m.matchAll(/\$this->intParam\(\$request, '([^']+)'/g)) names.add(x[1]);
   if (m.includes('$this->parseSize(')) names.add('size'); // parseSize 内部才读 size
   return sorted([...names]);
 };
@@ -104,25 +111,39 @@ ok('device 枚举与代码判断一致',
    JSON.stringify(sorted(SPEC.components.parameters.Device.schema.enum)) === JSON.stringify(['any', 'pc', 'pe'])
    && /in_array\(\$device, \['pc', 'pe'\], true\)/.test(CTRL));
 
-group('5. 错误码：规范覆盖代码里出现的每一个 code');
+group('5. 错误码：ApiResponse 的码表 = 规范的 enum（双向）');
 const codeEnum = new Set(SPEC.components.schemas.Error.properties.code.enum);
-const used = new Set();
-for (const src of [CTRL, AUTH_MW, RATE_MW, ROUTER, RESPONSE]) {
-  for (const m of src.matchAll(/'code'\s*=>\s*'([A-Z_]+)'/g)) used.add(m[1]);
-}
-ok(`代码里共 ${used.size} 个机器码`, used.size >= 8, [...used].join(','));
-const missing = [...used].filter((c) => !codeEnum.has(c));
-ok('没有一个 code 漏在规范外', missing.length === 0, missing.join(','));
+// 机器码现在只有一处定义（ApiResponse::ERRORS），业务代码只允许引用它，
+// 不再在各端点里写字面量 —— 否则「新增一个码忘了写文档」永远防不住。
+const declared = new Set(
+  [...API_RESP.matchAll(/^\s{8}'([A-Z_]+)'\s*=>\s*\[/gm)].map((m) => m[1])
+);
+ok(`码表里有 ${declared.size} 个机器码`, declared.size >= 12, [...declared].join(','));
+const missing = [...declared].filter((c) => !codeEnum.has(c));
+ok('码表里的每个 code 都在规范 enum 内', missing.length === 0, missing.join(','));
+const extra = [...codeEnum].filter((c) => !declared.has(c));
+ok('规范 enum 里的每个 code 都有实现（不写空头支票）', extra.length === 0, extra.join(','));
+ok('业务代码不再手写码字面量（全部经 ApiResponse::fail）',
+   !/'code'\s*=>\s*'[A-Z_]+'/.test(CTRL + AUTH_MW + RATE_MW + ROUTER),
+   (CTRL + AUTH_MW + RATE_MW + ROUTER).match(/'code'\s*=>\s*'[A-Z_]+'/g)?.join(','));
 ok('成功响应不带 code、失败响应必带（规范里 Error 要求 success/error/code）',
    JSON.stringify(sorted(SPEC.components.schemas.Error.required)) === JSON.stringify(['code', 'error', 'success']));
 
-group('6. 错误体统一：中间件与兜底都补了 success/code');
-ok('401 带 success:false 与 UNAUTHORIZED',
-   /'success' => false/.test(AUTH_MW) && /'code' => 'UNAUTHORIZED'/.test(AUTH_MW));
-ok('429 带 RATE_LIMITED、503 带 RATE_LIMITER_UNAVAILABLE',
-   /'code'\s*=>\s*'RATE_LIMITED'/.test(RATE_MW) && /'code'\s*=>\s*'RATE_LIMITER_UNAVAILABLE'/.test(RATE_MW));
-ok('路由 404 带 NOT_FOUND、json_encode 兜底带 INTERNAL_ERROR',
-   /'code' => 'NOT_FOUND'/.test(ROUTER) && /"code":"INTERNAL_ERROR"/.test(RESPONSE));
+group('6. 错误体统一：一个出口，字段组合只有一种');
+ok('401 走 ApiResponse::fail(UNAUTHORIZED)', /ApiResponse::fail\('UNAUTHORIZED'/.test(AUTH_MW));
+ok('429 / 503 走 ApiResponse::fail', /ApiResponse::fail\(\s*'RATE_LIMITED'/.test(RATE_MW)
+   && /ApiResponse::fail\('RATE_LIMITER_UNAVAILABLE'/.test(RATE_MW));
+ok('路由 404 走 ApiResponse::fail(NOT_FOUND)', /ApiResponse::fail\('NOT_FOUND'/.test(ROUTER));
+ok('只有 /api 路径返回 JSON 404，前台 404 仍是 HTML（不该让访客看到 JSON）',
+   /str_starts_with\(\$uri, '\/api\/'\)/.test(ROUTER)
+   && /http_response_code\(404\)[\s\S]{0,400}text\/html/.test(ROUTER));
+ok('未捕获异常也带 code: INTERNAL_ERROR', /'code'\s*=>\s*'INTERNAL_ERROR'/.test(APP));
+ok('控制器与中间件里不再有手写的失败体数组',
+   !/['"]success['"]\s*=>\s*false/.test(CTRL + AUTH_MW + RATE_MW));
+ok('失败响应默认 no-store（否则 401/404 会被缓存住）',
+   /private static function send[\s\S]*?applyHeaders\(\$headers, 'no-store'\)/.test(API_RESP));
+ok('错误响应带 nosniff（别让中间层把 JSON 当 HTML 解释）',
+   /header\('X-Content-Type-Options: nosniff'\)/.test(API_RESP));
 
 group('7. 分类对外契约');
 ok('/categories 用 publicTree()（不再 SELECT * 直出）', /Category::publicTree\(\)/.test(CTRL));
@@ -165,7 +186,36 @@ ok('/api/v1/openapi.json 已注册', /->get\('\/api\/v1\/openapi\.json'/.test(AP
 ok('注册在鉴权/限流分组之外（客户端无需 Key 即可取契约）',
    API.indexOf("'/api/v1/openapi.json'") < API.indexOf("$router->group('/api/v1'"));
 ok('spec() 直接输出文件，不二次编码',
-   /file_get_contents\(dirname\(__DIR__, 2\) \. '\/openapi\.json'\)/.test(CTRL) && /echo \$raw;/.test(CTRL));
+   /file_get_contents\(dirname\(__DIR__, 2\) \. '\/openapi\.json'\)/.test(CTRL)
+   && /ApiResponse::raw\(\$raw/.test(CTRL));
+
+group('11. 无状态与缓存语义（标准化后实现侧的不变量）');
+ok('api.php 声明 MOERNG_API 且早于 bootstrap.php',
+   /define\('MOERNG_API', true\);/.test(API)
+   && API.indexOf("define('MOERNG_API'") < API.indexOf("require_once __DIR__ . '/bootstrap.php'"));
+ok('API 入口不启 session（否则每个响应带 Set-Cookie 与 session 的 no-store）',
+   /if \(!\$isApi\) \{[\s\S]*?Session::start\(\)/.test(APP) && /defined\('MOERNG_API'\)/.test(APP));
+ok('API 不发 CSP / X-Frame-Options 等给文档用的头',
+   /if \(!\$isApi\) \{[\s\S]*?sendSecurityHeaders\(false\)/.test(APP));
+ok('四个端点都声明了自己的 Cache-Control',
+   ['/random', '/images', '/categories', '/stats'].every(
+     (p) => !!SPEC.paths[p].get.responses['200'].headers?.['Cache-Control']));
+ok('列表页缓存与实现常量一致（30 秒）',
+   /max-age=30/.test(JSON.stringify(SPEC.paths['/images'].get.responses['200'].headers['Cache-Control']))
+   && /LIST_CACHE_SECONDS = 30/.test(CTRL));
+ok('随机端点 no-store 在规范里写明',
+   /no-store/.test(String(SPEC.paths['/random'].get.responses['200'].headers['Cache-Control'].description)));
+
+group('12. 参数校验哲学：非法即 400，越界才夹取');
+ok('非数字 page / limit 各有专属码', codeEnum.has('INVALID_PAGE') && codeEnum.has('INVALID_LIMIT'));
+ok('intParam 对非数字 fail，不用 max(1, (int)) 静默变成 1',
+   /private function intParam[\s\S]*?preg_match\('\/\^\\d\+\$\/'/.test(CTRL)
+   && /ApiResponse::fail\(\s*\$code/.test(CTRL)
+   && !/max\(1, \(int\) \$request->input\('limit'/.test(CTRL));
+ok('越界仍夹到边界（与既有调用方兼容）', /max\(\$min, min\(\$max, \(int\) \$raw\)\)/.test(CTRL));
+ok('数组形态的参数不会变成字符串 "Array"（strParam 直接当未传）',
+   /private function strParam[\s\S]*?is_array\(\$raw\)/.test(CTRL));
+ok('JSON 里不再出现 htmlspecialchars（转义交给 json_encode）', !/htmlspecialchars\(/.test(CTRL));
 
 console.log('\n' + '═'.repeat(60));
 console.log(fail === 0

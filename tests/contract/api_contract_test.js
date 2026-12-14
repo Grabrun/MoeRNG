@@ -26,6 +26,8 @@ const JS = pick('JS_OVERRIDE', 'src/public/js/front.js');
 const MATRIX = pick('MATRIX_OVERRIDE', 'tests/contract/click_matrix_test.js');
 // 生成端（缩略图尺寸推导的另一个使用方）—— 用来断言"规则只有一份"
 const ADMIN = pick('ADMIN_OVERRIDE', 'src/app/Controllers/Admin/ImageController.php');
+// 2026-12-14：错误响应统一走 ApiResponse，机器码与 HTTP 状态都在那一处。
+const API_RESP = pick('API_RESP_OVERRIDE', 'src/app/Core/ApiResponse.php');
 
 let pass = 0, fail = 0;
 const ok = (m, cond, extra) => {
@@ -49,7 +51,7 @@ const mb = (src, sig) => {
 
 const random = mb(API, 'public function random(Request $request): void');
 const listFn = mb(API, 'public function list(Request $request): void');
-const parseSize = mb(API, 'private function parseSize(Request $request, string $default, ?string &$error): ?string');
+const parseSize = mb(API, 'private function parseSize(Request $request, string $default): string');
 const payload = mb(API, 'private function imagePayload(Image $img, string $size): array');
 const dispUrl = mb(IMG, 'public function displayUrl(string $size = self::THUMB_DEFAULT): string');
 const dispBoth = mb(IMG, 'public function displayUrlWithSize(string $size = self::THUMB_DEFAULT): array');
@@ -69,10 +71,12 @@ console.log('═══ 1. 白名单与 THUMB_SIZES 同源（不硬编码尺寸�
   ok('★ parseSize 内不得出现任何硬编码尺寸名（否则尺寸表一变就漏）',
      !/'sm'/.test(parseSize) && !/'lg'/.test(parseSize) && !/'md'/.test(parseSize));
   ok('错误信息里的合法取值也由尺寸表拼出', parseSize.includes('array_keys(Image::THUMB_SIZES)'));
-  ok('★ 非法值把合法取值全部列出来（人读的错误信息）',
-     parseSize.includes("'Invalid size: must be one of '") && parseSize.includes('implode('));
-  ok('大小写/空白宽容（strtolower + trim）',
-     parseSize.includes('strtolower(trim((string) $request->input(\'size\', \'\')))'));
+  ok('★ 非法值把合法取值全部列出来（message 给人看，allowed 给程序用）',
+     parseSize.includes("'“size” 只能是 '") && parseSize.includes('implode(')
+     && parseSize.includes("'allowed' =>"));
+  ok('大小写/空白宽容（strtolower + strParam 内的 trim）',
+     parseSize.includes("strtolower($this->strParam($request, 'size', ''))")
+     && /private function strParam[\s\S]*?trim\(\(string\) \$raw\)/.test(API));
   ok('缺省由调用方传入（不同端点缺省不同，不在 parseSize 里写死）',
      parseSize.includes('if ($raw === \'\') {') && parseSize.includes('return $default;'));
   ok('THUMB_SIZES 仍是 sm/md/lg 三档（尺寸表未被改动）',
@@ -82,12 +86,14 @@ console.log('═══ 1. 白名单与 THUMB_SIZES 同源（不硬编码尺寸�
 console.log('\n═══ 2. 非法值 400（不静默回退成 md）═══');
 {
   ok('★ random 非法 size → 400 + 机器码',
-     /if \(\$size === null\) \{\s*\n\s*\$this->json\(\['success' => false, 'error' => \$sizeError, 'code' => 'INVALID_SIZE'\], 400\);/.test(random));
-  ok('★ list 非法 size → 同样 400 + 机器码',
-     /if \(\$size === null\)/.test(listFn) && listFn.includes("'code' => 'INVALID_SIZE'") && listFn.includes('], 400)'));
-  ok('解析失败时不继续取图（400 在 Image::random / paginate 之前）',
-     random.indexOf('$size === null') < random.indexOf('Image::random(')
-     && listFn.indexOf('$size === null') < listFn.indexOf('Image::paginate('));
+     /ApiResponse::fail\(\s*'INVALID_SIZE'/.test(parseSize)
+     && /'INVALID_SIZE'\s*=>\s*\['[^']+',\s*400\]/.test(API_RESP));
+  ok('★ list 非法 size → 同样 400（两端点共用 parseSize 单一入口）',
+     listFn.includes('$this->parseSize($request, self::SIZE_ORIGINAL)')
+     && random.includes('$this->parseSize($request, self::SIZE_ORIGINAL)'));
+  ok('解析失败时不继续取图（parseSize 在 Image::random / paginate 之前）',
+     random.indexOf('$this->parseSize(') < random.indexOf('Image::random(')
+     && listFn.indexOf('$this->parseSize(') < listFn.indexOf('Image::paginate('));
 }
 
 console.log('\n═══ 3. 向后兼容：redirect 不传 size 仍然指原图 ═══');
@@ -96,8 +102,8 @@ console.log('\n═══ 3. 向后兼容：redirect 不传 size 仍然指原图 
   // 若 JSON 缺省仍为 md，不传 size 的既有调用方会从"拿到原图"变成"拿到缩略图"
   // —— 那才是真正的破坏性变更（且没有任何报错）。
   ok('★ 两端点 size 缺省都是 original',
-     random.includes('parseSize($request, self::SIZE_ORIGINAL, $sizeError)')
-     && listFn.includes('parseSize($request, self::SIZE_ORIGINAL, $sizeError)'));
+     random.includes('$this->parseSize($request, self::SIZE_ORIGINAL)')
+     && listFn.includes('$this->parseSize($request, self::SIZE_ORIGINAL)'));
   ok('★ 不存在"按 type 区分缺省"的三元（JSON=md / redirect=original 那种）',
      !/\$returnType === 'redirect' \? self::SIZE_ORIGINAL/.test(random));
   ok('★ redirect 的目标由同一个 $size 决定、缺省即原图（既有语义一字不改）',
@@ -174,13 +180,13 @@ console.log('\n═══ 5. 尺寸不谎报 + 两端点共用同一载荷 ══
 console.log('\n═══ 6. 缓存语义（随机性 vs 可缓存性）═══');
 {
   const iHeader = random.indexOf("header('Cache-Control: no-store, max-age=0');");
-  const iBranch = random.indexOf("if (\$returnType === 'redirect') {");
+  const iBranch = random.indexOf("if ($type === 'redirect') {");
   ok('★ random 设置 no-store', iHeader > 0);
   ok('★ no-store 放在分支之前 —— JSON 与 redirect 两条路径都覆盖（只写一处不会漏）',
      iHeader > 0 && iBranch > iHeader, [iHeader, iBranch].join('/'));
   ok('no-store 的值含 max-age=0（老代理也认）', random.includes('no-store, max-age=0'));
   ok('★ list 用私有短缓存（内容确定、无随机性）',
-     listFn.includes("header('Cache-Control: private, max-age=' . self::LIST_CACHE_SECONDS);")
+     listFn.includes("'Cache-Control' => 'private, max-age=' . self::LIST_CACHE_SECONDS")
      && /private const LIST_CACHE_SECONDS = \d+;/.test(API));
   ok('list 缓存秒数是个位数分钟量级（不会让新图长时间不可见）',
      (API.match(/private const LIST_CACHE_SECONDS = (\d+);/) || [])[1] <= 300,
