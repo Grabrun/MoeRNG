@@ -113,6 +113,9 @@ server {
     # REQUEST_URI is preserved across the internal redirect, so the Router still
     # sees /api/v1/random rather than /api.php.
     # -------------------------------------------------------------------------
+    # 未匹配的 /api 路径也要落到 api.php：由 Router 返回 JSON 404
+    # （code=NOT_FOUND）。缺这个 location 时 /api/v1/typo 会变成 nginx 自己的
+    # HTML 404 页，客户端按 JSON 解析会直接抛错。
     location /api {
         try_files $uri /api.php$is_args$args;
     }
